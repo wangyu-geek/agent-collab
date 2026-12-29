@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.coverage
+.DS_Store
+.env
+.env.*
+!.env.example
+*.log
+*.jsonl
+*.sqlite*
+.agent-collab/

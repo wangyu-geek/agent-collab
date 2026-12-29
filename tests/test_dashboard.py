@@ -1,0 +1,60 @@
+import fcntl
+import http.client
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+CLI = Path(__file__).resolve().parents[1] / "dashboard.py"
+MID="123456789abc"
+
+class Dashboard(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)
+        self.folder=self.root/"messages"/MID;self.folder.mkdir(parents=True)
+        self.state={"id":MID,"conversation_id":"conversation","sender":{"agent":"codex","session":"source"},
+                    "recipient":{"agent":"pi","session":"target"},"text":"Hello peer","status":"running",
+                    "created_at":"2025-01-01T10:00:00+00:00","updated_at":"2025-01-01T10:01:00+00:00"}
+        self.save()
+        self.lock=(self.folder/"worker.lock").open("w");fcntl.flock(self.lock,fcntl.LOCK_EX)
+        events=[{"type":"progress","message":"Doing work"},{"type":"message_update","private":"PRIVATE REASONING"},
+                {"type":"tool_execution_end","toolCallId":"1","toolName":"bash",
+                 "result":{"content":[{"type":"text","text":"OK\napi_key=synthetic_hidden"}]}}]
+        (self.folder/"agent.jsonl").write_text("\n".join(json.dumps(e) for e in events)+"\n{unfinished")
+        env=dict(os.environ,AGENT_COLLAB_STATE=str(self.root),AGENT_COLLAB_DASHBOARD_PORT="0")
+        self.proc=subprocess.Popen([sys.executable,str(CLI),"serve"],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        ep=self.root/"dashboard"/"endpoint.json";until=time.monotonic()+5
+        while not ep.exists() and time.monotonic()<until:time.sleep(.03)
+        self.endpoint=json.loads(ep.read_text())
+    def tearDown(self):
+        self.proc.terminate();self.proc.wait(timeout=5);self.lock.close();self.tmp.cleanup()
+    def save(self):
+        (self.folder/"state.json").write_text(json.dumps(self.state))
+    def get(self,path,auth=True,host=None):
+        conn=http.client.HTTPConnection("127.0.0.1",self.endpoint["port"],timeout=3);headers={}
+        if auth:headers["Authorization"]="Bearer "+self.endpoint["token"]
+        if host:headers["Host"]=host
+        conn.request("GET",path,headers=headers);r=conn.getresponse();result=r.status,r.read().decode();conn.close();return result
+    def test_read_only_capability(self):
+        self.assertEqual(self.get("/",False)[0],200)
+        self.assertEqual(self.get("/api/messages",False)[0],401)
+        self.assertEqual(self.get("/api/messages",True,"evil.test")[0],403)
+        self.assertEqual(self.get("/api/messages/../../state.json")[0],404)
+        self.assertEqual(self.get("/api/messages")[0],200)
+    def test_message_state_and_private_event_filter(self):
+        status,data=self.get("/api/messages/"+MID);self.assertEqual(status,200)
+        self.assertNotIn("PRIVATE REASONING",data);self.assertNotIn("synthetic_hidden",data)
+        self.assertEqual(json.loads(data)["sender"]["agent"],"codex")
+        self.state.update(status="responded",result={"text":"A free-form response"})
+        self.save();self.assertEqual(json.loads(self.get("/api/messages/"+MID)[1])["result_text"],"A free-form response")
+    def test_interruption_is_read_only(self):
+        fcntl.flock(self.lock,fcntl.LOCK_UN)
+        self.assertTrue(json.loads(self.get("/api/messages/"+MID)[1])["interrupted"])
+        self.assertEqual(json.loads((self.folder/"state.json").read_text())["status"],"running")
+
+if __name__=="__main__":
+    unittest.main()

@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Read-only local dashboard for Agent Collab desktop jobs."""
+import argparse
+import contextlib
+import datetime as dt
+import fcntl
+import hmac
+import http.server
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import time
+import urllib.request
+import urllib.error
+import re
+
+import runtime
+
+HOME = runtime.ROOT / "dashboard"
+TASKS = runtime.ROOT / "messages"
+ASSETS = Path(__file__).resolve().with_name("dashboard")
+ENDPOINT = HOME / "endpoint.json"
+ID = re.compile(r"^[0-9a-f]{12}$")
+ACTIVE = {"accepted", "running"}
+MAX_TAIL = 512 * 1024
+MAX_OUTPUT = 1600
+
+
+def endpoint():
+    try:
+        value = json.loads(ENDPOINT.read_text(encoding="utf-8"))
+        if not (isinstance(value["port"], int) and 1 <= value["port"] <= 65535
+                and isinstance(value["token"], str) and len(value["token"]) >= 32):
+            return None
+        return value
+    except (OSError, KeyError, ValueError, TypeError):
+        return None
+
+
+def url(ep, task=None):
+    return f"http://127.0.0.1:{ep['port']}/#token={ep['token']}" + (f"&message={task}" if task else "")
+
+
+def health(ep):
+    if not ep:
+        return False
+    request = urllib.request.Request(f"http://127.0.0.1:{ep['port']}/api/health",
+                                     headers={"Authorization": "Bearer " + ep["token"]})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=.4) as response:
+            return json.load(response).get("service") == "agent-collab-dashboard"
+    except (OSError, ValueError, urllib.error.URLError):
+        return False
+
+
+def ensure_dashboard(task=None):
+    if os.environ.get("AGENT_COLLAB_DASHBOARD") == "0":
+        return None
+    HOME.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with (HOME / "startup.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        ep = endpoint()
+        if health(ep):
+            return url(ep, task)
+        # Preserve the capability and port after an ordinary restart, unless the
+        # previous port now belongs to another service. The child owns the socket.
+        with (HOME / "server.log").open("ab") as logfile:
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "serve"],
+                             stdin=subprocess.DEVNULL, stdout=logfile, stderr=logfile,
+                             close_fds=True, start_new_session=True)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            ep = endpoint()
+            if health(ep):
+                return url(ep, task)
+            time.sleep(.07)
+        raise RuntimeError("Local dashboard did not start")
+
+
+def json_file(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def read_task(ident):
+    if not ID.fullmatch(ident):
+        return None
+    folder = TASKS / ident
+    if folder.is_symlink():
+        return None
+    state = json_file(folder / "state.json")
+    if not state or state.get("id") != ident:
+        return None
+    return state
+
+
+def timestamp(seconds):
+    return dt.datetime.fromtimestamp(seconds, dt.timezone.utc).isoformat()
+
+
+def first_timestamp(folder, state):
+    if state.get("created_at"):
+        return state["created_at"]
+    try:
+        with (folder / "events.jsonl").open(encoding="utf-8") as f:
+            return json.loads(f.readline()).get("at", state.get("updated_at"))
+    except (OSError, ValueError):
+        return state.get("updated_at")
+
+
+def worker_alive(folder):
+    lock = folder / "worker.lock"
+    try:
+        with lock.open("rb") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            return False
+    except OSError:
+        return False
+
+
+def endpoint_view(ep):
+    return {"agent": ep.get("agent"), "session": Path(ep["session"]).name if ep.get("session") else None}
+
+
+def list_view(state):
+    folder = TASKS / state["id"]
+    status = state.get("status")
+    return {
+        "id": state["id"], "conversation_id": state.get("conversation_id"),
+        "sender": endpoint_view(state.get("sender") or {}),
+        "recipient": endpoint_view(state.get("recipient") or {}),
+        "text": safe_text(state.get("text"), 12000), "status": status,
+        "reply_to": state.get("reply_to"), "expect_reply": state.get("expect_reply"),
+        "result_text": safe_text((state.get("result") or {}).get("text"), 12000),
+        "updated_at": state.get("updated_at"), "created_at": first_timestamp(folder, state),
+        "interrupted": status == "running" and not worker_alive(folder),
+    }
+
+
+def tasks():
+    if not TASKS.is_dir():
+        return []
+    items = []
+    for p in TASKS.iterdir():
+        state = read_task(p.name)
+        if state:
+            items.append(list_view(state))
+    return sorted(items, key=lambda item: item.get("created_at") or "", reverse=True)
+
+
+def tail_events(path):
+    """Bounded read of recent complete JSONL events, never include reasoning."""
+    try:
+        with path.open("rb") as f:
+            length = path.stat().st_size
+            offset = max(0, length - MAX_TAIL)
+            f.seek(offset)
+            if offset:
+                f.readline()
+            data = f.read(MAX_TAIL)
+        lines = data.splitlines()
+        if data and not data.endswith(b"\n"):
+            lines = lines[:-1]
+        out = []
+        for line in lines:
+            try:
+                event = json.loads(line)
+                if isinstance(event, dict):
+                    out.append(event)
+            except (ValueError, UnicodeError):
+                continue
+        return out, offset > 0, timestamp(path.stat().st_mtime)
+    except OSError:
+        return [], False, None
+
+
+def safe_text(value, limit=MAX_OUTPUT):
+    if not isinstance(value, str):
+        return ""
+    # Redact obvious secret assignments and authorization headers from display.
+    value = re.sub(r"(?i)(authorization\s*[:=]\s*(?:bearer\s+)?|(?:api[_-]?key|access[_-]?token|password|secret)\s*[=:]\s*)[^\s,;]+", r"\1[已隐藏]", value)
+    return value[:limit] + ("…" if len(value) > limit else "")
+
+
+def event_view(events):
+    calls, rows = {}, []
+    ended, errors = 0, 0
+    latest = "等待 Agent 输出"
+    for e in events:
+        kind = e.get("type")
+        if kind == "agent_start":
+            latest = "Agent 已开始执行"
+            rows.append({"kind": "info", "title": latest})
+        elif kind == "tool_execution_start":
+            ident, name = e.get("toolCallId"), e.get("toolName", "tool")
+            arg = e.get("args") or {}
+            if not isinstance(arg, dict):
+                arg = {}
+            # Do not expose the complete tool arguments; just concise command/path.
+            desc = safe_text(arg.get("command") or arg.get("path") or arg.get("filePath"), 360)
+            calls[ident] = (name, desc)
+            latest = f"正在执行 {name}"
+            rows.append({"kind": "start", "title": latest, "detail": desc})
+        elif kind == "tool_execution_end":
+            ident = e.get("toolCallId")
+            name, desc = calls.pop(ident, (e.get("toolName", "tool"), ""))
+            is_error = bool(e.get("isError"))
+            ended += 1
+            errors += int(is_error)
+            latest = f"{name} " + ("返回异常" if is_error else "执行结束")
+            # Display bounded tool output only, never raw agent messages.
+            result = e.get("result") or {}
+            if not isinstance(result, dict):
+                result = {}
+            output = "\n".join(safe_text(block.get("text"), 900) for block in result.get("content", [])
+                               if isinstance(block, dict) and block.get("type") == "text")
+            rows.append({"kind": "error" if is_error else "end", "title": latest,
+                         "detail": desc, "output": safe_text(output),
+                         "duration_ms": e.get("durationMs")})
+        elif kind == "progress":
+            latest = safe_text(e.get("message"), 360) or "Agent 更新进度"
+            rows.append({"kind": "info", "title": latest})
+        elif kind in ("item.started", "item.completed"):
+            item = e.get("item") or {}
+            if item.get("type") in ("command_execution", "file_change", "mcp_tool_call", "web_search"):
+                name = item.get("type")
+                description = safe_text(item.get("command"), 360)
+                if kind == "item.started":
+                    latest = f"正在执行 {name}"
+                    rows.append({"kind": "start", "title": latest, "detail": description})
+                else:
+                    error = item.get("status") == "failed" or (isinstance(item.get("exit_code"), int) and item["exit_code"] != 0)
+                    ended += 1
+                    errors += int(error)
+                    latest = name + (" 返回异常" if error else " 执行结束")
+                    rows.append({"kind": "error" if error else "end", "title": latest,
+                                 "detail": description, "output": safe_text(item.get("aggregated_output"))})
+        elif kind in ("turn.completed", "result"):
+            latest = "Agent 本轮执行结束"
+        elif kind == "message_update" and not calls:
+            latest = "Agent 正在分析或生成结果"
+        elif kind in ("agent_end", "agent_settled"):
+            latest = "Agent 本轮执行结束"
+    return {"activity": latest, "recent_tool_ends": ended, "recent_tool_errors": errors,
+            "events": rows[-20:]}
+
+
+def detail(ident):
+    state = read_task(ident)
+    if not state:
+        return None
+    folder = TASKS / ident
+    result = list_view(state)
+    events, partial, last_activity = tail_events(folder / "agent.jsonl")
+    result.update(event_view(events), recent_window=partial,
+                  last_activity=last_activity or state.get("updated_at"),
+                  reason=safe_text(state.get("reason")))
+    outcome = state.get("result") or {}
+    result["result_text"] = safe_text(outcome.get("text"), 12000)
+    result["receipt"] = safe_text(outcome.get("receipt"), 1200)
+    history, _, _ = tail_events(folder / "events.jsonl")
+    result["timeline"] = [{"status": e.get("status"), "at": e.get("at")} for e in history[-20:]]
+    return result
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_version = "AgentCollabDashboard/1"
+    def log_message(self, *args):
+        pass
+
+    def send_body(self, status, body, content_type):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+        self.end_headers()
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            self.wfile.write(body)
+
+    def send_json(self, status, payload):
+        self.send_body(status, json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+    def do_GET(self):
+        if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
+            return self.send_json(403, {"error": "invalid host"})
+        public = {"/": ("index.html", "text/html; charset=utf-8"),
+                  "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+                  "/style.css": ("style.css", "text/css; charset=utf-8")}
+        if self.path in public:
+            name, content_type = public[self.path]
+            return self.send_body(200, (ASSETS / name).read_bytes(), content_type)
+        expected = "Bearer " + self.server.token
+        if not hmac.compare_digest(self.headers.get("Authorization", ""), expected):
+            return self.send_json(401, {"error": "dashboard link authorization required"})
+        if self.path == "/api/health":
+            return self.send_json(200, {"service": "agent-collab-dashboard"})
+        if self.path == "/api/messages":
+            return self.send_json(200, {"messages": tasks()})
+        if self.path.startswith("/api/messages/"):
+            state = detail(self.path.removeprefix("/api/messages/"))
+            return self.send_json(200 if state else 404, state or {"error": "message not found"})
+        return self.send_json(404, {"error": "not found"})
+
+
+def serve():
+    HOME.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with (HOME / "server.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        old = endpoint() or {}
+        port = old.get("port", int(os.environ.get("AGENT_COLLAB_DASHBOARD_PORT", "8765")))
+        try:
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        except OSError:
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.token = old.get("token") or secrets.token_urlsafe(32)
+        with server:
+            runtime.atomic_json(ENDPOINT, {"port": server.server_port, "token": server.token, "pid": os.getpid()})
+            ENDPOINT.chmod(0o600)
+            server.serve_forever(poll_interval=.5)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["start", "serve"])
+    a = parser.parse_args()
+    if a.action == "serve":
+        serve()
+    else:
+        print(ensure_dashboard())
+
+
+if __name__ == "__main__":
+    main()
