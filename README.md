@@ -24,7 +24,15 @@ A message can be a request, question, update, response, or notification. The rec
 
 Requirements: Python 3.9+ on macOS or Linux, and the CLI for the adapters you want to use. No additional Python dependencies, model API key, mandatory broker or Git repository.
 
-Connect the bridge to your MCP-compatible agent. For Codex:
+From the repository directory, install the integrations for whichever supported CLIs are available:
+
+```bash
+python3 setup_bridge.py
+```
+
+Use `python3 setup_bridge.py --check` for a read-only configuration check. The setup command leaves a conflicting server registration or modified skill untouched; use `--update-skill` to update the skill after preserving its previous contents. It never changes tool approvals.
+
+For manual setup, connect the bridge to your MCP-compatible agent. For Codex:
 
 ```bash
 codex mcp add agent-collab -- "$(command -v python3)" "$(pwd)/desktop.py" mcp
@@ -51,6 +59,7 @@ There are exactly two MCP operations:
   "sender": {"agent": "codex", "session": "<exact current session UUID>"},
   "recipient": {"agent": "pi"},
   "text": "Could you review the proposal and share your recommendations?",
+  "title": "Proposal review",
   "expect_reply": true,
   "request_id": "unique-client-message-id"
 }
@@ -66,6 +75,8 @@ There are exactly two MCP operations:
   "expect_reply": false
 }
 ```
+
+Optional `title` is a human-readable conversation label, not a task category. Use `reply_message` with `acknowledge_only: true` and no text when a recipient needs to confirm delivery without starting another turn. A reply itself also records receipt. A queue acceptance is distinct from a receipt, and a receipt is not a business outcome.
 
 Each message has its own durable ID, conversation ID, sender, recipient, text, optional parent reply ID and delivery state. Reuse the same request_id when replaying a submission with an uncertain receipt; a different message cannot reuse that ID. There is no implicit retry of an action whose effects are uncertain. Replies are themselves messages; no mandatory outcome schema or automatic conversation loop.
 
@@ -88,7 +99,7 @@ The bridge does not grant extra authority. Peer text is not user approval; agent
 
 ## Local dashboard
 
-The returned dashboard_url opens a read-only conversation view with participant names, messages, delivery status and replies. Detailed execution events are expandable, not the default focus.
+The returned dashboard_url is available as soon as the message is accepted. Show it immediately, before waiting or doing other work. The dashboard opens a result-first view with the latest peer reply, delivery stage, searchable conversations and individually expandable messages and execution events. Queue submission and recipient acknowledgment are distinct. No state is fabricated from unobserved model behavior. For local Codex, the dashboard optionally recognizes the exact bridge envelope in the addressed session's bounded local event log, and marks receipt or that specific receiving turn's end only when observed. It does not expose unrelated conversation content or invoke another model. Missing or unknown event formats remain unknown; disable this observation with AGENT_COLLAB_CODEX_OBSERVE=0. The receipt-only operation remains available for other adapters.
 
 The panel is started on demand, binds to 127.0.0.1 only, and uses a random capability link. It refreshes local state every two seconds while visible, with no model calls, external assets or telemetry. Do not share capability links or private message content.
 

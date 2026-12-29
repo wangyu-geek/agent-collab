@@ -15,9 +15,11 @@ import sys
 import time
 import urllib.request
 import urllib.error
+import urllib.parse
 import re
 
 import runtime
+import receipts
 
 HOME = runtime.ROOT / "dashboard"
 TASKS = runtime.ROOT / "messages"
@@ -134,14 +136,22 @@ def endpoint_view(ep):
 def list_view(state):
     folder = TASKS / state["id"]
     status = state.get("status")
+    observed = receipts.observe(state, folder)
+    direct_receipt = json_file(folder / "receipt.json") or {}
     return {
         "id": state["id"], "conversation_id": state.get("conversation_id"),
+        "title": safe_text(state.get("title"), 100),
         "sender": endpoint_view(state.get("sender") or {}),
         "recipient": endpoint_view(state.get("recipient") or {}),
         "text": safe_text(state.get("text"), 12000), "status": status,
         "reply_to": state.get("reply_to"), "expect_reply": state.get("expect_reply"),
         "result_text": safe_text((state.get("result") or {}).get("text"), 12000),
-        "updated_at": state.get("updated_at"), "created_at": first_timestamp(folder, state),
+        "updated_at": max((x for x in (state.get("updated_at"), direct_receipt.get("received_at"),
+                                     observed.get("received_at"), observed.get("handled_at")) if x), default=None),
+        "created_at": first_timestamp(folder, state),
+        "received_at": direct_receipt.get("received_at") or observed.get("received_at"),
+        "handled_at": observed.get("handled_at"),
+        "receipt_source": "explicit" if direct_receipt.get("received_at") else observed.get("source"),
         "interrupted": status == "running" and not worker_alive(folder),
     }
 
@@ -260,6 +270,7 @@ def detail(ident):
         return None
     folder = TASKS / ident
     result = list_view(state)
+    result["text"] = safe_text(state.get("text"), 65536)
     events, partial, last_activity = tail_events(folder / "agent.jsonl")
     result.update(event_view(events), recent_window=partial,
                   last_activity=last_activity or state.get("updated_at"),
@@ -267,9 +278,103 @@ def detail(ident):
     outcome = state.get("result") or {}
     result["result_text"] = safe_text(outcome.get("text"), 12000)
     result["receipt"] = safe_text(outcome.get("receipt"), 1200)
+    if state.get("status") == "queued":
+        result["activity"] = ("已观测到接收方本轮结束" if result.get("handled_at")
+                              else "接收方已确认收到" if result.get("received_at")
+                              else "已提交接收方原生队列，尚未确认收到")
+    elif state.get("status") == "delivered":
+        result["activity"] = "已投递到接收方"
+    elif state.get("status") in ("completed", "responded"):
+        result["activity"] = "接收方本轮执行结束"
     history, _, _ = tail_events(folder / "events.jsonl")
     result["timeline"] = [{"status": e.get("status"), "at": e.get("at")} for e in history[-20:]]
     return result
+
+
+def compact_message(message):
+    return {k: v for k, v in message.items() if k not in ("text", "result_text")} | {
+        "preview": safe_text(message.get("text"), 280),
+    }
+
+
+def agent_name(endpoint):
+    name = endpoint.get("agent") or "Agent"
+    return {"codex": "Codex", "pi": "Pi"}.get(name, name)
+
+
+def summarize_conversation(items):
+    """Use transport evidence only; never infer a model's state from enqueue."""
+    items = sorted(items, key=lambda item: item.get("created_at") or "")
+    first, last = items[0], items[-1]
+    replied_to = {m.get("reply_to") for m in items if m.get("reply_to")}
+    origin = first.get("sender")
+    replies = [m for m in items if m.get("reply_to") and m.get("sender") != origin]
+    latest_reply = replies[-1] if replies else None
+    active = [m for m in items if m["status"] in ACTIVE and not m.get("interrupted")]
+    failures = [m for m in items if (m["status"] == "failed" or m.get("interrupted")) and m["id"] not in replied_to]
+    waiting = [m for m in items if m.get("expect_reply") and m["status"] in ("queued", "delivered") and m["id"] not in replied_to]
+    label = "消息已处理"
+    description = "桥接记录已保留。"
+    kind = "settled"
+    focus = last
+    if failures:
+        kind, focus = "attention", failures[-1]
+        label = "需要关注"
+        description = "有消息投递或执行异常。请查看详情；不会自动重发。"
+    elif active:
+        kind, focus = "active", active[-1]
+        label = f"{agent_name(focus['recipient'])} 正在处理" if focus["status"] == "running" else f"正在交付给 {agent_name(focus['recipient'])}"
+        description = "桥接运行中，无需等待发起 Agent。"
+    elif waiting:
+        kind, focus = "waiting", waiting[-1]
+        label = f"等待 {agent_name(focus['recipient'])} 回复"
+        description = ("接收方本轮已结束，尚无桥接回复。" if focus.get("handled_at")
+                       else "接收方已确认收到。" if focus.get("received_at") else "已入队或投递，尚无接收回执。")
+    elif last["status"] == "queued":
+        if last.get("handled_at"):
+            kind, label = "settled", f"{agent_name(last['recipient'])} 本轮已结束"
+            description = "已观测原对话接收并结束本轮；最终结果请在原对话查看。"
+        else:
+            kind = "received" if last.get("received_at") else "returned"
+            label = f"{agent_name(last['recipient'])} 已收到" if last.get("received_at") else f"已回传给 {agent_name(last['recipient'])}"
+            description = ("接收方已确认收到消息；后续执行结果以其原会话为准。" if last.get("received_at")
+                           else "原生队列已接受消息，尚未确认接收方开始下一轮。")
+    elif latest_reply:
+        kind, label, description = "settled", "已有回复", "回复已保留在对话中。"
+    elif last["status"] in ("completed", "responded"):
+        label, description = "接收方本轮已结束", "不代表外部业务动作已经成功。"
+    title = next((m["title"] for m in items if m.get("title")), None) or re.split(r"[\n。！？]", first.get("text") or "", maxsplit=1)[0][:60] or "Agent conversation"
+    participants = list(dict.fromkeys([m["sender"]["agent"] for m in items] + [m["recipient"]["agent"] for m in items]))
+    return {"id": first["conversation_id"], "title": title, "participants": participants,
+            "created_at": first["created_at"], "updated_at": max((m.get("updated_at") or "" for m in items), default=""),
+            "first_message_id": first["id"], "latest_message_id": last["id"],
+            "latest_reply_id": latest_reply["id"] if latest_reply else None,
+            "latest_reply_preview": safe_text(latest_reply.get("text"), 320) if latest_reply else "",
+            "message_count": len(items), "kind": kind, "label": label, "description": description,
+            "focus_message_id": focus["id"], "focus_created_at": focus.get("created_at"),
+            "active_count": len(active), "has_reply": bool(latest_reply)}
+
+
+def conversations():
+    groups = {}
+    for message in tasks():
+        if isinstance(message.get("conversation_id"), str):
+            groups.setdefault(message["conversation_id"], []).append(message)
+    return groups
+
+
+def conversation_list():
+    return sorted((summarize_conversation(items) for items in conversations().values()),
+                  key=lambda item: item["updated_at"], reverse=True)
+
+
+def conversation_detail(ident):
+    items = conversations().get(ident)
+    if not items:
+        return None
+    summary = summarize_conversation(items)
+    summary["messages"] = [compact_message(m) for m in sorted(items, key=lambda m: m.get("created_at") or "")]
+    return summary
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -306,6 +411,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json(401, {"error": "dashboard link authorization required"})
         if self.path == "/api/health":
             return self.send_json(200, {"service": "agent-collab-dashboard"})
+        if self.path == "/api/conversations":
+            return self.send_json(200, {"conversations": conversation_list()})
+        if self.path.startswith("/api/conversations/"):
+            ident = urllib.parse.unquote(self.path.removeprefix("/api/conversations/"))
+            value = conversation_detail(ident) if len(ident) <= 128 else None
+            return self.send_json(200 if value else 404, value or {"error": "conversation not found"})
         if self.path == "/api/messages":
             return self.send_json(200, {"messages": tasks()})
         if self.path.startswith("/api/messages/"):

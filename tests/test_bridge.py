@@ -103,6 +103,22 @@ class Bridge(unittest.TestCase):
         follow=self.result(self.reply(answer["message_id"],MAIL,"Follow-up","--expect-reply"))
         self.assertEqual(self.wait(follow["message_id"],{"queued"})["conversation_id"],p["conversation_id"])
 
+    def test_receipt_is_idempotent_and_does_not_create_peer_message(self):
+        m=self.result(self.send(MAIL,COD,"Acknowledge only","--title","A short label"))
+        parent=self.wait(m["message_id"],{"queued"})
+        a=self.result(subprocess.run([sys.executable,str(CLI),"reply",parent["id"],
+             "--sender",json.dumps(COD),"--ack"],env=self.env,text=True,capture_output=True))
+        b=self.result(subprocess.run([sys.executable,str(CLI),"reply",parent["id"],
+             "--sender",json.dumps(COD),"--ack"],env=self.env,text=True,capture_output=True))
+        self.assertEqual(a["status"],"received")
+        self.assertEqual(a["received_at"],b["received_at"])
+        self.assertEqual(len(list((self.state/"messages").glob("*/state.json"))),1)
+        self.assertEqual(len((self.root/"callbacks").read_text().splitlines()),1)
+        self.assertEqual(parent["title"],"A short label")
+        wrong=subprocess.run([sys.executable,str(CLI),"reply",parent["id"],"--sender",json.dumps(MAIL),"--ack"],
+             env=self.env,text=True,capture_output=True)
+        self.assertNotEqual(wrong.returncode,0)
+
     def test_existing_pi_session_is_reused_and_requires_confirmation(self):
         session=self.root/"existing.jsonl";header={"type":"session","id":"saved-session","cwd":str(self.root)}
         session.write_text(json.dumps(header)+"\n")

@@ -51,6 +51,27 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(json.loads(data)["sender"]["agent"],"codex")
         self.state.update(status="responded",result={"text":"A free-form response"})
         self.save();self.assertEqual(json.loads(self.get("/api/messages/"+MID)[1])["result_text"],"A free-form response")
+    def test_conversation_receipt_does_not_infer_business_completion(self):
+        self.state.update(status="completed", expect_reply=True, title="Friendly title")
+        self.save()
+        rid="abcdef123456";folder=self.root/"messages"/rid;folder.mkdir()
+        child={"id":rid,"conversation_id":"conversation","sender":self.state["recipient"],
+               "recipient":self.state["sender"],"reply_to":MID,"expect_reply":False,
+               "text":"**Actual peer reply**","status":"queued",
+               "created_at":"2026-12-29T10:02:00+00:00","updated_at":"2026-12-29T10:02:01+00:00"}
+        (folder/"state.json").write_text(json.dumps(child))
+        c=json.loads(self.get("/api/conversations/conversation")[1])
+        self.assertEqual(c["kind"],"returned")
+        self.assertIn("尚未确认",c["description"])
+        self.assertEqual(c["title"],"Friendly title")
+        self.assertEqual(c["latest_reply_id"],rid)
+        self.assertNotIn("text",c["messages"][0])
+        (folder/"receipt.json").write_text(json.dumps({"received_at":"2026-12-29T10:03:00+00:00"}))
+        c=json.loads(self.get("/api/conversations/conversation")[1])
+        self.assertEqual(c["kind"],"received")
+        self.assertIn("原会话",c["description"])
+        self.assertEqual(json.loads(self.get("/api/messages/"+rid)[1])["activity"],"接收方已确认收到")
+
     def test_interruption_is_read_only(self):
         fcntl.flock(self.lock,fcntl.LOCK_UN)
         self.assertTrue(json.loads(self.get("/api/messages/"+MID)[1])["interrupted"])
