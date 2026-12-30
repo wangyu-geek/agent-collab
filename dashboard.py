@@ -202,7 +202,18 @@ def safe_text(value, limit=MAX_OUTPUT):
 
 
 def event_view(events):
-    calls, rows = {}, []
+    calls, rows = {}, {}
+
+    def record(row, key=None):
+        # An invocation is a single row, ordered by its most recent lifecycle
+        # event. Never merge calls by tool name: identical tools may overlap.
+        if key is None:
+            key = object()
+        previous = rows.pop(key, {})
+        if not row.get("detail") and previous.get("detail"):
+            row["detail"] = previous["detail"]
+        rows[key] = row
+
     ended, errors = 0, 0
     latest = "等待 Agent 输出"
     latest_en = "Waiting for agent output"
@@ -211,7 +222,7 @@ def event_view(events):
         if kind == "agent_start":
             latest = "Agent 已开始执行"
             latest_en = "Agent started"
-            rows.append({"kind": "info", "title": latest, "title_en": latest_en})
+            record({"kind": "info", "title": latest, "title_en": latest_en})
         elif kind == "tool_execution_start":
             ident, name = e.get("toolCallId"), e.get("toolName", "tool")
             arg = e.get("args") or {}
@@ -219,13 +230,16 @@ def event_view(events):
                 arg = {}
             # Do not expose the complete tool arguments; just concise command/path.
             desc = safe_text(arg.get("command") or arg.get("path") or arg.get("filePath"), 360)
-            calls[ident] = (name, desc)
+            key = ("pi", ident) if isinstance(ident, str) and ident else None
+            if key is not None:
+                calls[key] = (name, desc)
             latest = f"正在执行 {name}"
             latest_en = f"Running {name}"
-            rows.append({"kind": "start", "title": latest, "title_en": latest_en, "detail": desc})
+            record({"kind": "start", "title": latest, "title_en": latest_en, "detail": desc}, key)
         elif kind == "tool_execution_end":
             ident = e.get("toolCallId")
-            name, desc = calls.pop(ident, (e.get("toolName", "tool"), ""))
+            key = ("pi", ident) if isinstance(ident, str) and ident else None
+            name, desc = calls.pop(key, (e.get("toolName", "tool"), ""))
             is_error = bool(e.get("isError"))
             ended += 1
             errors += int(is_error)
@@ -237,30 +251,35 @@ def event_view(events):
                 result = {}
             output = "\n".join(safe_text(block.get("text"), 900) for block in result.get("content", [])
                                if isinstance(block, dict) and block.get("type") == "text")
-            rows.append({"kind": "error" if is_error else "end", "title": latest, "title_en": latest_en,
-                         "detail": desc, "output": safe_text(output),
-                         "duration_ms": e.get("durationMs")})
+            record({"kind": "error" if is_error else "end", "title": latest, "title_en": latest_en,
+                    "detail": desc, "output": safe_text(output),
+                    "duration_ms": e.get("durationMs")}, key)
         elif kind == "progress":
             latest = safe_text(e.get("message"), 360) or "Agent 更新进度"
             latest_en = safe_text(e.get("message"), 360) or "Agent reported progress"
-            rows.append({"kind": "info", "title": latest, "title_en": latest_en})
+            record({"kind": "info", "title": latest, "title_en": latest_en})
         elif kind in ("item.started", "item.completed"):
             item = e.get("item") or {}
             if item.get("type") in ("command_execution", "file_change", "mcp_tool_call", "web_search"):
                 name = item.get("type")
                 description = safe_text(item.get("command"), 360)
+                ident = item.get("id")
+                key = ("codex", ident) if isinstance(ident, str) and ident else None
                 if kind == "item.started":
                     latest = f"正在执行 {name}"
                     latest_en = f"Running {name}"
-                    rows.append({"kind": "start", "title": latest, "title_en": latest_en, "detail": description})
+                    if key is not None:
+                        calls[key] = (name, description)
+                    record({"kind": "start", "title": latest, "title_en": latest_en, "detail": description}, key)
                 else:
+                    calls.pop(key, None)
                     error = item.get("status") == "failed" or (isinstance(item.get("exit_code"), int) and item["exit_code"] != 0)
                     ended += 1
                     errors += int(error)
                     latest = name + (" 返回异常" if error else " 执行结束")
                     latest_en = name + (" failed" if error else " finished")
-                    rows.append({"kind": "error" if error else "end", "title": latest, "title_en": latest_en,
-                                 "detail": description, "output": safe_text(item.get("aggregated_output"))})
+                    record({"kind": "error" if error else "end", "title": latest, "title_en": latest_en,
+                            "detail": description, "output": safe_text(item.get("aggregated_output"))}, key)
         elif kind in ("turn.completed", "result"):
             latest = "Agent 本轮执行结束"
             latest_en = "Agent turn ended"
@@ -271,7 +290,7 @@ def event_view(events):
             latest = "Agent 本轮执行结束"
             latest_en = "Agent turn ended"
     return {"activity": latest, "activity_en": latest_en, "recent_tool_ends": ended, "recent_tool_errors": errors,
-            "events": rows[-20:]}
+            "events": list(rows.values())[-20:]}
 
 
 def detail(ident):

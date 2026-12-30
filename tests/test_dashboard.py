@@ -80,6 +80,39 @@ class Dashboard(unittest.TestCase):
         self.assertIn("original conversation",c["description_en"])
         self.assertEqual(json.loads(self.get("/api/messages/"+rid)[1])["activity"],"接收方已确认收到")
 
+    def test_tool_invocations_collapse_by_id(self):
+        events=[
+            {"type":"tool_execution_start","toolCallId":"a","toolName":"bash","args":{"command":"echo first"}},
+            {"type":"tool_execution_start","toolCallId":"b","toolName":"bash","args":{"command":"echo second"}},
+            {"type":"tool_execution_end","toolCallId":"b","toolName":"bash","isError":True,
+             "result":{"content":[{"type":"text","text":"failed"}]}},
+            {"type":"tool_execution_end","toolCallId":"a","toolName":"bash","durationMs":42,
+             "result":{"content":[{"type":"text","text":"first output"}]}},
+            {"type":"tool_execution_start","toolCallId":"c","toolName":"bash","args":{"command":"echo third"}},
+            {"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"echo codex"}},
+            {"type":"item.completed","item":{"id":"item_1","type":"command_execution","exit_code":0,"aggregated_output":"codex output"}},
+        ]
+        (self.folder/"agent.jsonl").write_text("\n".join(map(json.dumps,events))+"\n")
+        data=json.loads(self.get("/api/messages/"+MID)[1])
+        rows=data["events"]
+        self.assertEqual([r["kind"] for r in rows],["error","end","start","end"])
+        self.assertEqual([r["detail"] for r in rows],["echo second","echo first","echo third","echo codex"])
+        self.assertEqual(rows[1]["output"],"first output")
+        self.assertEqual(rows[1]["duration_ms"],42)
+        self.assertEqual(rows[-1]["output"],"codex output")
+        self.assertEqual(data["recent_tool_ends"],3)
+        self.assertEqual(data["recent_tool_errors"],1)
+
+    def test_missing_invocation_id_is_not_guessed(self):
+        events=[
+            {"type":"tool_execution_start","toolName":"bash","args":{"command":"echo one"}},
+            {"type":"tool_execution_end","toolName":"bash"},
+            {"type":"tool_execution_start","toolName":"bash","args":{"command":"echo two"}},
+        ]
+        (self.folder/"agent.jsonl").write_text("\n".join(map(json.dumps,events))+"\n")
+        rows=json.loads(self.get("/api/messages/"+MID)[1])["events"]
+        self.assertEqual([r["kind"] for r in rows],["start","end","start"])
+
     def test_interruption_is_read_only(self):
         fcntl.flock(self.lock,fcntl.LOCK_UN)
         self.assertTrue(json.loads(self.get("/api/messages/"+MID)[1])["interrupted"])
