@@ -110,6 +110,9 @@ h1 {font-size: 16px; line-height: 1.3; margin: 0; font-weight: 650}
 .message-head .badge {margin-left: auto}
 .preview {line-height: 1.65; margin-top: 8px; overflow-wrap: anywhere; white-space: pre-wrap}
 .message-controls {display: flex; gap: 8px; flex-wrap: wrap}
+.execution-toggle {margin-top: 12px}
+.execution-log {max-height: 360px; overflow: auto; overscroll-behavior: contain; padding-right: 8px}
+.status-card .execution-log strong {color: var(--text)}
 .event-pane {border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px}
 .subheading {color: var(--muted); font-size: 12px}
 .event {padding: 8px 0; border-bottom: 1px solid var(--line)}

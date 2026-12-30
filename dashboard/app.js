@@ -5,6 +5,7 @@ const token=fragment.get("token")||sessionStorage.getItem("collab-token")||"";
 if(token)sessionStorage.setItem("collab-token",token);
 let initialMessage=fragment.get("message"), selected=null, items=[], filter="all", busy=false, polling=true, signature="";
 let expandedMessage=null, expandedLogs=false, expandLatest=false;
+let executionTarget=initialMessage, executionOpen=false;
 const activeKinds=new Set(["active","waiting"]);
 const translations = {
  en: {
@@ -21,7 +22,7 @@ const translations = {
   count:"{n} messages", oneMessage:"1 message", updated:"Updated {time}", seconds:"{n}s", minutes:"{m}m {s}s", hours:"{h}h {m}m",
   original:"Open original Codex conversation", latest:"Latest reply", collapseReply:"Show less", expandReply:"Show full reply",
   noReply:"No reply yet. This page updates automatically.", history:"Message history", collapse:"Hide details",
-  showLogs:"Show execution log", hideLogs:"Hide execution log", output:"View output", noLogs:"No local execution logs available.",
+  showAgentLogs:"View {agent} execution log", hideAgentLogs:"Hide {agent} execution log", showLogs:"Show execution log", hideLogs:"Hide execution log", output:"View output", noLogs:"No local execution logs available.",
   emptyMessage:"(Empty message)", expand:"Show message and details", details:"Conversation details"
  },
  "zh-CN": {
@@ -38,7 +39,7 @@ const translations = {
   count:"{n} 条消息", oneMessage:"1 条消息", updated:"更新于 {time}", seconds:"{n} 秒", minutes:"{m} 分 {s} 秒", hours:"{h} 小时 {m} 分",
   original:"打开原 Codex 对话", latest:"最新回复", collapseReply:"收起回复", expandReply:"展开完整回复",
   noReply:"还没有回复，页面将自动更新。", history:"交流记录", collapse:"收起详情",
-  showLogs:"查看执行记录", hideLogs:"隐藏执行记录", output:"查看输出", noLogs:"没有可展示的本地执行日志。",
+  showAgentLogs:"查看 {agent} 执行记录", hideAgentLogs:"收起 {agent} 执行记录", showLogs:"查看执行记录", hideLogs:"隐藏执行记录", output:"查看输出", noLogs:"没有可展示的本地执行日志。",
   emptyMessage:"（空消息）", expand:"展开原文与详情", details:"对话详情"
  }
 };
@@ -119,7 +120,7 @@ function markdown(text){
  }
  if(code!==null)node.append(el("pre",null,code.join("\n")));return node;
 }
-function changeSelection(id){selected=id;expandedMessage=null;expandedLogs=false;expandLatest=false;signature="";refresh()}
+function changeSelection(id){selected=id;expandedMessage=null;expandedLogs=false;expandLatest=false;executionTarget=null;executionOpen=false;signature="";refresh()}
 function renderList(){
  $("total").textContent=items.length;
  $("running").textContent=items.filter(c=>activeKinds.has(c.kind)).length;
@@ -141,13 +142,55 @@ function renderList(){
 }
 function button(text,onClick,kind="secondary-button"){const b=el("button",kind,text);b.onclick=onClick;return b}
 function refreshRender(){signature="";refresh()}
-function render(c,latest,detail){
- const root=$("detail");root.replaceChildren();
+function executionMessage(c){
+ return c.messages.find(m=>m.id===executionTarget)
+  || c.messages.find(m=>m.id===c.focus_message_id && ["accepted","running","failed"].includes(m.status))
+  || [...c.messages].reverse().find(m=>["accepted","running","completed","responded","failed"].includes(m.status))
+  || c.messages.find(m=>m.id===c.focus_message_id)
+  || c.messages.at(-1)
+}
+function eventPane(detail){
+ const pane=el("div","event-pane");pane.append(el("div","subheading",localized(detail,"activity")+(detail.last_activity?" / "+fmt(detail.last_activity):"")));
+ if(detail.reason)pane.append(el("div","warning",detail.reason));
+ if(detail.receipt)pane.append(el("div","mono",detail.receipt));
+ for(const e of detail.events||[]){
+  const line=el("div","event"), box=el("div","event-detail");
+  box.append(el("strong",null,localized(e,"title")));
+  if(e.detail)box.append(el("div","mono",e.detail));
+  if(e.output){const x=el("details");x.append(el("summary",null,tr("output")),el("pre",null,e.output));box.append(x)}
+  line.append(box);pane.append(line)
+ }
+ if(!detail.events?.length&&!detail.receipt&&!detail.reason)pane.append(el("p","muted",tr("noLogs")));
+ return pane
+}
+function render(c,latest,detail,execution){
+ const root=$("detail");
+ const oldLog=root.querySelector(".execution-log"), wasFocused=root.querySelector(".execution-toggle")===document.activeElement;
+ const oldTop=oldLog?.scrollTop||0, oldBottom=!!oldLog&&oldLog.scrollHeight-oldLog.clientHeight-oldTop<24;
+ const openOutputs=new Set([...oldLog?.querySelectorAll("details[open]")||[]].map(x=>x.textContent));
+ root.replaceChildren();
  if(!c){const e=el("div","empty");e.append(el("strong",null,tr("noConversations")),el("p",null,tr("getStarted")));root.append(e);return}
  const top=el("div","detail-head");const heading=el("div");
  heading.append(el("div","participants",c.participants.map(x=>name({agent:x})).join(" ↔ ")),el("h2",null,c.title));top.append(heading);root.append(top);
  const status=el("div","status-card "+c.kind);const statusTop=el("div","status-top");
- statusTop.append(el("strong",null,localized(c,"label")),el("span","status-age",activeKinds.has(c.kind)?age(c.focus_created_at):tr("updated",{time:fmt(c.updated_at)})));status.append(statusTop,el("p",null,localized(c,"description")));root.append(status);
+ statusTop.append(el("strong",null,localized(c,"label")),el("span","status-age",activeKinds.has(c.kind)?age(c.focus_created_at):tr("updated",{time:fmt(c.updated_at)})));status.append(statusTop,el("p",null,localized(c,"description")));
+ const target=executionMessage(c);
+ if(target){
+  const toggle=button(tr(executionOpen?"hideAgentLogs":"showAgentLogs",{agent:name(target.recipient)}),()=>{
+   executionTarget=target.id;executionOpen=!executionOpen;refreshRender()
+  },"secondary-button execution-toggle");
+  toggle.setAttribute("aria-expanded",String(executionOpen));toggle.setAttribute("aria-controls","execution-log");
+  status.append(toggle);
+  if(executionOpen&&execution?.id===target.id){
+   const pane=eventPane(execution);pane.id="execution-log";pane.classList.add("execution-log");
+   pane.querySelectorAll("details").forEach(x=>{if(openOutputs.has(x.textContent))x.open=true});
+   status.append(pane)
+  }
+ }
+ root.append(status);
+ const newLog=root.querySelector(".execution-log");
+ if(newLog&&oldLog)newLog.scrollTop=oldBottom?newLog.scrollHeight:oldTop;
+ if(wasFocused)root.querySelector(".execution-toggle")?.focus({preventScroll:true});
  const first=c.messages[0];if(first&&first.sender.agent==="codex"&&/^[0-9a-f-]{36}$/.test(first.sender.session||"")){
   const a=el("a","open-chat",tr("original"));a.href="codex://threads/"+first.sender.session+"?hostId=local";root.append(a)
  }
@@ -172,11 +215,7 @@ function render(c,latest,detail){
    controls.append(button(tr("collapse"),()=>{expandedMessage=null;expandedLogs=false;refreshRender()}),button(tr(expandedLogs?"hideLogs":"showLogs"),()=>{expandedLogs=!expandedLogs;refreshRender()}));
    row.append(controls);
    if(expandedLogs){
-    const pane=el("div","event-pane");pane.append(el("div","subheading",localized(detail,"activity")+(detail.last_activity?" / "+fmt(detail.last_activity):"")));
-    if(detail.reason)pane.append(el("div","warning",detail.reason));
-    if(detail.receipt)pane.append(el("div","mono",detail.receipt));
-    for(const e of detail.events||[]){const line=el("div","event");const box=el("div","event-detail");box.append(el("strong",null,localized(e,"title")));if(e.detail)box.append(el("div","mono",e.detail));if(e.output){const x=el("details");x.append(el("summary",null,tr("output")),el("pre",null,e.output));box.append(x)}line.append(box);pane.append(line)}
-    if(!detail.events?.length&&!detail.receipt&&!detail.reason)pane.append(el("p","muted",tr("noLogs")));
+    const pane=eventPane(detail);
     row.append(pane)
    }
   }else{row.append(el("div","preview",m.preview||tr("emptyMessage")),button(tr("expand"),()=>{expandedMessage=m.id;expandedLogs=false;refreshRender()}))}
@@ -197,8 +236,11 @@ async function refresh(){
    const latest=c.latest_reply_id?await api("/api/messages/"+c.latest_reply_id):null;
    const d=expandedMessage?await api("/api/messages/"+expandedMessage):null;
    if(wanted!==selected)return;
-   const sig=JSON.stringify([locale,c,latest,d,expandedMessage,expandedLogs,expandLatest]);
-   if(sig!==signature){signature=sig;render(c,latest,d)}else if(activeKinds.has(c.kind)){const time=$("detail").querySelector(".status-age");if(time)time.textContent=age(c.focus_created_at)}
+   const focus=executionOpen?executionMessage(c):null;
+   const execution=focus?(d?.id===focus.id?d:latest?.id===focus.id?latest:await api("/api/messages/"+focus.id)):null;
+   if(wanted!==selected)return;
+   const sig=JSON.stringify([locale,c,latest,d,expandedMessage,expandedLogs,expandLatest,executionOpen,execution]);
+   if(sig!==signature){signature=sig;render(c,latest,d,execution)}else if(activeKinds.has(c.kind)){const time=$("detail").querySelector(".status-age");if(time)time.textContent=age(c.focus_created_at)}
   }else if(signature!=="empty"){signature="empty";render(null,null,null)}
   connectionState="online";lastError=null;showConnection();
  }catch(e){connectionState="offline";lastError=e.info||{key:"error",params:{status:"network"}};showConnection()}
