@@ -22,7 +22,7 @@ const translations = {
   count:"{n} messages", oneMessage:"1 message", updated:"Updated {time}", seconds:"{n}s", minutes:"{m}m {s}s", hours:"{h}h {m}m",
   original:"Open original Codex conversation", latest:"Latest reply", collapseReply:"Show less", expandReply:"Show full reply",
   noReply:"No reply yet. This page updates automatically.", history:"Message history", collapse:"Hide details",
-  showAgentLogs:"View {agent} execution log", hideAgentLogs:"Hide {agent} execution log", showLogs:"Show execution log", hideLogs:"Hide execution log", output:"View output", noLogs:"No local execution logs available.",
+  latestActivity:"Latest activity", logUpdated:"Log updated {time}", logOrder:"Oldest first", newestAtBottom:"Newest at bottom", latestEvent:"Latest recorded event", showAgentLogs:"View {agent} execution log", hideAgentLogs:"Hide {agent} execution log", showLogs:"Show execution log", hideLogs:"Hide execution log", output:"View output", noLogs:"No local execution logs available.",
   emptyMessage:"(Empty message)", expand:"Show message and details", details:"Conversation details"
  },
  "zh-CN": {
@@ -39,7 +39,7 @@ const translations = {
   count:"{n} 条消息", oneMessage:"1 条消息", updated:"更新于 {time}", seconds:"{n} 秒", minutes:"{m} 分 {s} 秒", hours:"{h} 小时 {m} 分",
   original:"打开原 Codex 对话", latest:"最新回复", collapseReply:"收起回复", expandReply:"展开完整回复",
   noReply:"还没有回复，页面将自动更新。", history:"交流记录", collapse:"收起详情",
-  showAgentLogs:"查看 {agent} 执行记录", hideAgentLogs:"收起 {agent} 执行记录", showLogs:"查看执行记录", hideLogs:"隐藏执行记录", output:"查看输出", noLogs:"没有可展示的本地执行日志。",
+  latestActivity:"最近活动", logUpdated:"日志更新于 {time}", logOrder:"按时间正序", newestAtBottom:"最新在底部", latestEvent:"最新记录", showAgentLogs:"查看 {agent} 执行记录", hideAgentLogs:"收起 {agent} 执行记录", showLogs:"查看执行记录", hideLogs:"隐藏执行记录", output:"查看输出", noLogs:"没有可展示的本地执行日志。",
   emptyMessage:"（空消息）", expand:"展开原文与详情", details:"对话详情"
  }
 };
@@ -150,22 +150,35 @@ function executionMessage(c){
   || c.messages.at(-1)
 }
 function eventPane(detail){
- const pane=el("div","event-pane");pane.append(el("div","subheading",localized(detail,"activity")+(detail.last_activity?" / "+fmt(detail.last_activity):"")));
+ const pane=el("div","event-pane");
+ const summary=el("div","log-summary"), activity=el("div");
+ activity.append(el("span","muted",tr("latestActivity")+": "),el("strong",null,localized(detail,"activity")));
+ summary.append(activity);
+ if(detail.last_activity)summary.append(el("span","muted",tr("logUpdated",{time:fmt(detail.last_activity)})));
+ pane.append(summary);
  if(detail.reason)pane.append(el("div","warning",detail.reason));
  if(detail.receipt)pane.append(el("div","mono",detail.receipt));
- for(const e of detail.events||[]){
-  const line=el("div","event"), box=el("div","event-detail");
-  box.append(el("strong",null,localized(e,"title")));
-  if(e.detail)box.append(el("div","mono",e.detail));
-  if(e.output){const x=el("details");x.append(el("summary",null,tr("output")),el("pre",null,e.output));box.append(x)}
-  line.append(box);pane.append(line)
- }
- if(!detail.events?.length&&!detail.receipt&&!detail.reason)pane.append(el("p","muted",tr("noLogs")));
+ const events=detail.events||[];
+ if(events.length){
+  const header=el("div","log-order");
+  header.append(el("span",null,tr("logOrder")),el("span",null,tr("newestAtBottom")));pane.append(header);
+  const scroll=el("div","log-scroll");
+  events.forEach((e,index)=>{
+   const line=el("div","event"), box=el("div","event-detail"), title=el("div","event-title");
+   title.append(el("strong",null,localized(e,"title")));
+   if(index===events.length-1){line.classList.add("latest-event");title.append(el("span","event-latest-label",tr("latestEvent")))}
+   box.append(title);
+   if(e.detail)box.append(el("div","mono",e.detail));
+   if(e.output){const x=el("details");x.append(el("summary",null,tr("output")),el("pre",null,e.output));box.append(x)}
+   line.append(box);scroll.append(line)
+  });
+  pane.append(scroll);
+ }else if(!detail.receipt&&!detail.reason)pane.append(el("p","muted",tr("noLogs")));
  return pane
 }
 function render(c,latest,detail,execution){
  const root=$("detail");
- const oldLog=root.querySelector(".execution-log"), wasFocused=root.querySelector(".execution-toggle")===document.activeElement;
+ const oldLog=root.querySelector(".execution-log .log-scroll"), wasFocused=root.querySelector(".execution-toggle")===document.activeElement;
  const oldTop=oldLog?.scrollTop||0, oldBottom=!!oldLog&&oldLog.scrollHeight-oldLog.clientHeight-oldTop<24;
  const openOutputs=new Set([...oldLog?.querySelectorAll("details[open]")||[]].map(x=>x.textContent));
  root.replaceChildren();
@@ -188,8 +201,8 @@ function render(c,latest,detail,execution){
   }
  }
  root.append(status);
- const newLog=root.querySelector(".execution-log");
- if(newLog&&oldLog)newLog.scrollTop=oldBottom?newLog.scrollHeight:oldTop;
+ const newLog=root.querySelector(".execution-log .log-scroll");
+ if(newLog)newLog.scrollTop=!oldLog||oldBottom?newLog.scrollHeight:oldTop;
  if(wasFocused)root.querySelector(".execution-toggle")?.focus({preventScroll:true});
  const first=c.messages[0];if(first&&first.sender.agent==="codex"&&/^[0-9a-f-]{36}$/.test(first.sender.session||"")){
   const a=el("a","open-chat",tr("original"));a.href="codex://threads/"+first.sender.session+"?hostId=local";root.append(a)
