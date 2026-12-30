@@ -20,7 +20,6 @@ const translations = {
   getStarted:"Send a message to another connected agent to start a conversation.",
   count:"{n} messages", oneMessage:"1 message", updated:"Updated {time}", seconds:"{n}s", minutes:"{m}m {s}s", hours:"{h}h {m}m",
   original:"Open original Codex conversation", latest:"Latest reply", collapseReply:"Show less", expandReply:"Show full reply",
-  replyNote:"A peer reply does not confirm that the whole task or an external action is complete.",
   noReply:"No reply yet. This page updates automatically.", history:"Message history", collapse:"Hide details",
   showLogs:"Show execution log", hideLogs:"Hide execution log", output:"View output", noLogs:"No local execution logs available.",
   emptyMessage:"(Empty message)", expand:"Show message and details", details:"Conversation details"
@@ -38,7 +37,6 @@ const translations = {
   getStarted:"在已接入 Collab 的 Agent 中，向另一个 Agent 发送消息即可。",
   count:"{n} 条消息", oneMessage:"1 条消息", updated:"更新于 {time}", seconds:"{n} 秒", minutes:"{m} 分 {s} 秒", hours:"{h} 小时 {m} 分",
   original:"打开原 Codex 对话", latest:"最新回复", collapseReply:"收起回复", expandReply:"展开完整回复",
-  replyNote:"这是对方的回复，不代表整个协作或外部动作已经完成。",
   noReply:"还没有回复，页面将自动更新。", history:"交流记录", collapse:"收起详情",
   showLogs:"查看执行记录", hideLogs:"隐藏执行记录", output:"查看输出", noLogs:"没有可展示的本地执行日志。",
   emptyMessage:"（空消息）", expand:"展开原文与详情", details:"对话详情"
@@ -161,7 +159,6 @@ function render(c,latest,detail){
    const toggle=button(tr(expandLatest?"collapseReply":"expandReply"),()=>{expandLatest=!expandLatest;refreshRender()});
    toggle.setAttribute("aria-expanded",String(expandLatest));result.append(toggle)
   }
-  result.append(el("div","result-note",tr("replyNote")))
  }else{result.append(resultHead,el("div","empty small",tr("noReply")))}
  root.append(result);
  const history=el("section","history");const historyHead=el("div","section-head");historyHead.append(el("h3",null,tr("history")),el("span","muted",count(c.message_count)));history.append(historyHead);
