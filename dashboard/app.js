@@ -22,7 +22,7 @@ const translations = {
   count:"{n} messages", oneMessage:"1 message", updated:"Updated {time}", seconds:"{n}s", minutes:"{m}m {s}s", hours:"{h}h {m}m",
   original:"Open original Codex conversation", latest:"Latest reply", collapseReply:"Show less", expandReply:"Show full reply",
   noReply:"No reply yet. This page updates automatically.", history:"Message history", collapse:"Hide details",
-  latestActivity:"Latest activity", logUpdated:"Log updated {time}", logOrder:"Oldest first", newestAtBottom:"Newest at bottom", latestEvent:"Latest recorded event", showAgentLogs:"View {agent} execution log", hideAgentLogs:"Hide {agent} execution log", showLogs:"Show execution log", hideLogs:"Hide execution log", output:"View output", noLogs:"No local execution logs available.",
+  latestActivity:"Latest activity", logUpdated:"Log updated {time}", logOrder:"{n} records, oldest first", newestAtBottom:"Newest at bottom", latestEvent:"Latest recorded event", showAgentLogs:"View {agent} execution log", hideAgentLogs:"Hide {agent} execution log", showLogs:"Show execution log", hideLogs:"Hide execution log", output:"View output", noLogs:"No local execution logs available.",
   emptyMessage:"(Empty message)", expand:"Show message and details", details:"Conversation details"
  },
  "zh-CN": {
@@ -39,7 +39,7 @@ const translations = {
   count:"{n} 条消息", oneMessage:"1 条消息", updated:"更新于 {time}", seconds:"{n} 秒", minutes:"{m} 分 {s} 秒", hours:"{h} 小时 {m} 分",
   original:"打开原 Codex 对话", latest:"最新回复", collapseReply:"收起回复", expandReply:"展开完整回复",
   noReply:"还没有回复，页面将自动更新。", history:"交流记录", collapse:"收起详情",
-  latestActivity:"最近活动", logUpdated:"日志更新于 {time}", logOrder:"按时间正序", newestAtBottom:"最新在底部", latestEvent:"最新记录", showAgentLogs:"查看 {agent} 执行记录", hideAgentLogs:"收起 {agent} 执行记录", showLogs:"查看执行记录", hideLogs:"隐藏执行记录", output:"查看输出", noLogs:"没有可展示的本地执行日志。",
+  latestActivity:"最近活动", logUpdated:"日志更新于 {time}", logOrder:"{n} 条记录，按时间正序", newestAtBottom:"最新在底部", latestEvent:"最新记录", showAgentLogs:"查看 {agent} 执行记录", hideAgentLogs:"收起 {agent} 执行记录", showLogs:"查看执行记录", hideLogs:"隐藏执行记录", output:"查看输出", noLogs:"没有可展示的本地执行日志。",
   emptyMessage:"（空消息）", expand:"展开原文与详情", details:"对话详情"
  }
 };
@@ -161,7 +161,7 @@ function eventPane(detail){
  const events=detail.events||[];
  if(events.length){
   const header=el("div","log-order");
-  header.append(el("span",null,tr("logOrder")),el("span",null,tr("newestAtBottom")));pane.append(header);
+  header.append(el("span",null,tr("logOrder",{n:events.length})),el("span",null,tr("newestAtBottom")));pane.append(header);
   const scroll=el("div","log-scroll");
   events.forEach((e,index)=>{
    const line=el("div","event"), box=el("div","event-detail"), title=el("div","event-title");

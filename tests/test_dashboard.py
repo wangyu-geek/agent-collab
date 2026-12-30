@@ -113,6 +113,59 @@ class Dashboard(unittest.TestCase):
         rows=json.loads(self.get("/api/messages/"+MID)[1])["events"]
         self.assertEqual([r["kind"] for r in rows],["start","end","start"])
 
+    def test_history_survives_large_output_and_completion(self):
+        log=self.folder/"agent.jsonl"
+        log.write_text("")
+        def append(*events):
+            with log.open("a") as f:
+                for event in events:
+                    f.write(json.dumps(event)+"\n")
+        def rows():
+            return json.loads(self.get("/api/messages/"+MID)[1])["events"]
+        # More than the old 20-row limit, with later raw model output far beyond
+        # the old 512 KiB tail. Each invocation stays visible across polls.
+        for n in range(30):
+            key=str(n)
+            append({"type":"tool_execution_start","toolCallId":key,"toolName":"bash","args":{"command":f"echo {n}"}})
+            running=rows()
+            self.assertEqual(len(running),n+1)
+            self.assertEqual(running[-1]["kind"],"start")
+            append({"type":"tool_execution_end","toolCallId":key,"toolName":"bash","isError":n==5})
+            finished=rows()
+            self.assertEqual(len(finished),n+1)
+            self.assertEqual(finished[-1]["kind"],"error" if n==5 else "end")
+        append({"type":"message_update","private":"x"*1024*1024})
+        self.assertEqual(rows(),finished)
+        append({"type":"agent_end","private":"y"*1024*1024})
+        self.state.update(status="responded",result={"text":"Done"})
+        self.save()
+        self.assertEqual(rows(),finished)
+        # Every original invocation is recoverable when a new dashboard starts.
+        self.proc.terminate();self.proc.wait(timeout=5)
+        ep=self.root/"dashboard"/"endpoint.json";ep.unlink()
+        env=dict(os.environ,AGENT_COLLAB_STATE=str(self.root),AGENT_COLLAB_DASHBOARD_PORT="0")
+        self.proc=subprocess.Popen([sys.executable,str(CLI),"serve"],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        until=time.monotonic()+5
+        while not ep.exists() and time.monotonic()<until:time.sleep(.03)
+        self.endpoint=json.loads(ep.read_text())
+        self.assertEqual(rows(),finished)
+
+    def test_partial_line_is_processed_once_when_complete(self):
+        log=self.folder/"agent.jsonl"
+        start={"type":"tool_execution_start","toolCallId":"1","toolName":"bash","args":{"command":"echo hi"}}
+        log.write_text(json.dumps(start)+"\n")
+        data=lambda:json.loads(self.get("/api/messages/"+MID)[1])
+        self.assertEqual(data()["events"][0]["kind"],"start")
+        end=json.dumps({"type":"tool_execution_end","toolCallId":"1","toolName":"bash"})
+        with log.open("a") as f:f.write(end[:20])
+        self.assertEqual(data()["events"][0]["kind"],"start")
+        with log.open("a") as f:f.write(end[20:]+"\n")
+        for _ in range(3):
+            d=data()
+            self.assertEqual(len(d["events"]),1)
+            self.assertEqual(d["events"][0]["kind"],"end")
+            self.assertEqual(d["recent_tool_ends"],1)
+
     def test_interruption_is_read_only(self):
         fcntl.flock(self.lock,fcntl.LOCK_UN)
         self.assertTrue(json.loads(self.get("/api/messages/"+MID)[1])["interrupted"])

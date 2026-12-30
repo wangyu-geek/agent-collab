@@ -2,6 +2,7 @@
 """Read-only local dashboard for Agent Collab desktop jobs."""
 import argparse
 import contextlib
+from collections import OrderedDict
 import datetime as dt
 import fcntl
 import hmac
@@ -13,6 +14,7 @@ import secrets
 import subprocess
 import sys
 import time
+import threading
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -29,6 +31,10 @@ ID = re.compile(r"^[0-9a-f]{12}$")
 ACTIVE = {"accepted", "running"}
 MAX_TAIL = 512 * 1024
 MAX_OUTPUT = 1600
+# Bounded cache of compact, redacted histories, not raw model events.
+_LOG_CACHE = OrderedDict()
+_LOG_LOCK = threading.Lock()
+_LOG_CACHE_SIZE = 16
 
 
 def endpoint():
@@ -201,8 +207,11 @@ def safe_text(value, limit=MAX_OUTPUT):
     return value[:limit] + ("…" if len(value) > limit else "")
 
 
-def event_view(events):
-    calls, rows = {}, {}
+def event_view(events, state=None):
+    """Reduce a stream of complete events; only sanitized display rows survive."""
+    state = state if state is not None else {}
+    calls = state.setdefault("calls", {})
+    rows = state.setdefault("rows", {})
 
     def record(row, key=None):
         # An invocation is a single row, ordered by its most recent lifecycle
@@ -214,9 +223,9 @@ def event_view(events):
             row["detail"] = previous["detail"]
         rows[key] = row
 
-    ended, errors = 0, 0
-    latest = "等待 Agent 输出"
-    latest_en = "Waiting for agent output"
+    ended, errors = state.get("ended", 0), state.get("errors", 0)
+    latest = state.get("latest", "等待 Agent 输出")
+    latest_en = state.get("latest_en", "Waiting for agent output")
     for e in events:
         kind = e.get("type")
         if kind == "agent_start":
@@ -249,7 +258,8 @@ def event_view(events):
             result = e.get("result") or {}
             if not isinstance(result, dict):
                 result = {}
-            output = "\n".join(safe_text(block.get("text"), 900) for block in result.get("content", [])
+            content = result.get("content")
+            output = "\n".join(safe_text(block.get("text"), 900) for block in (content if isinstance(content, list) else [])
                                if isinstance(block, dict) and block.get("type") == "text")
             record({"kind": "error" if is_error else "end", "title": latest, "title_en": latest_en,
                     "detail": desc, "output": safe_text(output),
@@ -260,6 +270,8 @@ def event_view(events):
             record({"kind": "info", "title": latest, "title_en": latest_en})
         elif kind in ("item.started", "item.completed"):
             item = e.get("item") or {}
+            if not isinstance(item, dict):
+                continue
             if item.get("type") in ("command_execution", "file_change", "mcp_tool_call", "web_search"):
                 name = item.get("type")
                 description = safe_text(item.get("command"), 360)
@@ -280,7 +292,7 @@ def event_view(events):
                     latest_en = name + (" failed" if error else " finished")
                     record({"kind": "error" if error else "end", "title": latest, "title_en": latest_en,
                             "detail": description, "output": safe_text(item.get("aggregated_output"))}, key)
-        elif kind in ("turn.completed", "result"):
+        elif kind in ("turn.completed", "turn_end", "result"):
             latest = "Agent 本轮执行结束"
             latest_en = "Agent turn ended"
         elif kind == "message_update" and not calls:
@@ -289,8 +301,55 @@ def event_view(events):
         elif kind in ("agent_end", "agent_settled"):
             latest = "Agent 本轮执行结束"
             latest_en = "Agent turn ended"
+    state.update(ended=ended, errors=errors, latest=latest, latest_en=latest_en)
     return {"activity": latest, "activity_en": latest_en, "recent_tool_ends": ended, "recent_tool_errors": errors,
-            "events": list(rows.values())[-20:]}
+            "events": list(rows.values())}
+
+
+def execution_log(path):
+    """Read the whole execution history once, then reduce only newly appended
+    complete lines. A rolling raw-byte window would discard completed calls as
+    unrelated model output grows. Original logs remain untouched.
+    """
+    with _LOG_LOCK:
+        try:
+            with path.open("rb") as f:
+                stat = os.fstat(f.fileno())
+                identity = (stat.st_dev, stat.st_ino)
+                cached = _LOG_CACHE.get(path)
+                if (not cached or cached["identity"] != identity
+                        or cached["offset"] > stat.st_size):
+                    cached = {"identity": identity, "offset": 0, "state": {}}
+                    _LOG_CACHE[path] = cached
+                _LOG_CACHE.move_to_end(path)
+                while len(_LOG_CACHE) > _LOG_CACHE_SIZE:
+                    _LOG_CACHE.popitem(last=False)
+                f.seek(cached["offset"])
+
+                def appended():
+                    # Snapshot the size so a busy writer cannot starve a request.
+                    remaining = stat.st_size - cached["offset"]
+                    while remaining > 0:
+                        line = f.readline(remaining)
+                        if not line.endswith(b"\n"):
+                            break  # retry a partially written final line next poll
+                        remaining -= len(line)
+                        cached["offset"] += len(line)
+                        try:
+                            event = json.loads(line)
+                        except (ValueError, UnicodeError):
+                            continue
+                        if isinstance(event, dict):
+                            yield event
+
+                return event_view(appended(), cached["state"]), timestamp(stat.st_mtime)
+        except OSError:
+            # No native execution output is normal for mailbox/queue delivery.
+            # A transient read error must not erase an already observed history.
+            cached = _LOG_CACHE.get(path)
+            if cached:
+                return event_view((), cached["state"]), None
+            return event_view(()), None
 
 
 def detail(ident):
@@ -300,8 +359,8 @@ def detail(ident):
     folder = TASKS / ident
     result = list_view(state)
     result["text"] = safe_text(state.get("text"), 65536)
-    events, partial, last_activity = tail_events(folder / "agent.jsonl")
-    result.update(event_view(events), recent_window=partial,
+    log, last_activity = execution_log(folder / "agent.jsonl")
+    result.update(log, recent_window=False,
                   last_activity=last_activity or state.get("updated_at"),
                   reason=safe_text(state.get("reason")))
     outcome = state.get("result") or {}
