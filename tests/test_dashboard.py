@@ -49,6 +49,10 @@ class Dashboard(unittest.TestCase):
         status,data=self.get("/api/messages/"+MID);self.assertEqual(status,200)
         self.assertNotIn("PRIVATE REASONING",data);self.assertNotIn("synthetic_hidden",data)
         self.assertEqual(json.loads(data)["sender"]["agent"],"codex")
+        localized=json.loads(data)
+        self.assertEqual(localized["activity_en"], "bash finished")
+        self.assertEqual(localized["events"][-1]["title_en"], "bash finished")
+        self.assertIn("Doing work", [e["title_en"] for e in localized["events"]])
         self.state.update(status="responded",result={"text":"A free-form response"})
         self.save();self.assertEqual(json.loads(self.get("/api/messages/"+MID)[1])["result_text"],"A free-form response")
     def test_conversation_receipt_does_not_infer_business_completion(self):
@@ -63,6 +67,8 @@ class Dashboard(unittest.TestCase):
         c=json.loads(self.get("/api/conversations/conversation")[1])
         self.assertEqual(c["kind"],"returned")
         self.assertIn("尚未确认",c["description"])
+        self.assertEqual(c["label_en"],"Returned to Codex")
+        self.assertIn("not confirmed",c["description_en"])
         self.assertEqual(c["title"],"Friendly title")
         self.assertEqual(c["latest_reply_id"],rid)
         self.assertNotIn("text",c["messages"][0])
@@ -70,6 +76,8 @@ class Dashboard(unittest.TestCase):
         c=json.loads(self.get("/api/conversations/conversation")[1])
         self.assertEqual(c["kind"],"received")
         self.assertIn("原会话",c["description"])
+        self.assertEqual(c["label_en"],"Codex received")
+        self.assertIn("original conversation",c["description_en"])
         self.assertEqual(json.loads(self.get("/api/messages/"+rid)[1])["activity"],"接收方已确认收到")
 
     def test_interruption_is_read_only(self):

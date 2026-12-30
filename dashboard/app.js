@@ -6,15 +6,95 @@ if(token)sessionStorage.setItem("collab-token",token);
 let initialMessage=fragment.get("message"), selected=null, items=[], filter="all", busy=false, polling=true, signature="";
 let expandedMessage=null, expandedLogs=false, expandLatest=false;
 const activeKinds=new Set(["active","waiting"]);
-const messageLabels={accepted:"已接收",running:"处理中",queued:"已提交队列",delivered:"已投递",completed:"本轮结束",responded:"已回复",failed:"异常"};
+const translations = {
+ en: {
+  language:"Language", theme:"Theme", auto:"System", light:"Light", dark:"Dark",
+  conversations:"Conversations", refresh:"Refresh", search:"Search conversations", all:"All",
+  active:"Active", attention:"Attention", replied:"With replies", loading:"Loading conversations…",
+  local:"Local, read-only", evidence:"Status from message records. No model calls.",
+  connecting:"Connecting", online:"Connected", offline:"Disconnected",
+  auth:"Open the full dashboard link provided by your agent.", error:"Could not load ({status}).", retry:" Reconnecting automatically.",
+  accepted:"Accepted", running:"Working", queued:"Queued", delivered:"Delivered", completed:"Turn ended", responded:"Replied", failed:"Failed",
+  interrupted:"Possibly interrupted", handled:"Receiving turn ended", received:"Receipt confirmed",
+  noMatch:"No matching conversations.", noConversations:"No conversations yet.",
+  getStarted:"Send a message to another connected agent to start a conversation.",
+  count:"{n} messages", oneMessage:"1 message", updated:"Updated {time}", seconds:"{n}s", minutes:"{m}m {s}s", hours:"{h}h {m}m",
+  original:"Open original Codex conversation", latest:"Latest reply", collapseReply:"Show less", expandReply:"Show full reply",
+  replyNote:"A peer reply does not confirm that the whole task or an external action is complete.",
+  noReply:"No reply yet. This page updates automatically.", history:"Message history", collapse:"Hide details",
+  showLogs:"Show execution log", hideLogs:"Hide execution log", output:"View output", noLogs:"No local execution logs available.",
+  emptyMessage:"(Empty message)", expand:"Show message and details", details:"Conversation details"
+ },
+ "zh-CN": {
+  language:"语言", theme:"主题", auto:"跟随系统", light:"浅色", dark:"深色",
+  conversations:"协作对话", refresh:"刷新", search:"搜索对话或 Agent", all:"全部",
+  active:"进行中", attention:"需关注", replied:"已有回复", loading:"正在加载对话…",
+  local:"仅本机访问，只读", evidence:"状态来自消息记录，不消耗模型 Token",
+  connecting:"连接中", online:"已连接", offline:"未连接",
+  auth:"请使用 Agent 返回的完整面板链接。", error:"读取失败（{status}）。", retry:" 正在自动重连。",
+  accepted:"已接收", running:"处理中", queued:"已入队", delivered:"已投递", completed:"本轮结束", responded:"已回复", failed:"异常",
+  interrupted:"可能中断", handled:"接收方本轮已结束", received:"接收方已确认",
+  noMatch:"没有匹配对话。", noConversations:"还没有协作对话",
+  getStarted:"在已接入 Collab 的 Agent 中，向另一个 Agent 发送消息即可。",
+  count:"{n} 条消息", oneMessage:"1 条消息", updated:"更新于 {time}", seconds:"{n} 秒", minutes:"{m} 分 {s} 秒", hours:"{h} 小时 {m} 分",
+  original:"打开原 Codex 对话", latest:"最新回复", collapseReply:"收起回复", expandReply:"展开完整回复",
+  replyNote:"这是对方的回复，不代表整个协作或外部动作已经完成。",
+  noReply:"还没有回复，页面将自动更新。", history:"交流记录", collapse:"收起详情",
+  showLogs:"查看执行记录", hideLogs:"隐藏执行记录", output:"查看输出", noLogs:"没有可展示的本地执行日志。",
+  emptyMessage:"（空消息）", expand:"展开原文与详情", details:"对话详情"
+ }
+};
+function preference(key, allowed){
+ try {const value=localStorage.getItem("collab-"+key);return allowed.includes(value)?value:"auto"} catch{return "auto"}
+}
+function savePreference(key, value){try{localStorage.setItem("collab-"+key,value)}catch{}}
+let language=preference("language",["auto","en","zh-CN"]), theme=preference("theme",["auto","light","dark"]);
+let locale="en", connectionState="connecting", listSignature="", lastError=null;
+function tr(key, params={}){
+ const value=translations[locale][key]??translations.en[key]??key;
+ return value.replace(/\{(\w+)\}/g,(_,name)=>String(params[name]??""));
+}
+function count(n){return tr(n===1?"oneMessage":"count",{n})}
+function localized(obj,key){return (locale==="en"&&obj[key+"_en"])||obj[key]||""}
+function applyTheme(){
+ if(theme==="auto")delete document.documentElement.dataset.mode;
+ else document.documentElement.dataset.mode=theme;
+ $("theme").value=theme;
+}
+function applyLanguage(){
+ locale=language==="auto"?(/^zh(?:-|$)/i.test(navigator.language)?"zh-CN":"en"):language;
+ document.documentElement.lang=locale;
+ document.querySelectorAll("[data-i18n]").forEach(x=>x.textContent=tr(x.dataset.i18n));
+ document.querySelectorAll("[data-i18n-placeholder]").forEach(x=>{
+  x.placeholder=tr(x.dataset.i18nPlaceholder);x.setAttribute("aria-label",x.placeholder)
+ });
+ document.querySelectorAll("[data-i18n-title]").forEach(x=>{
+  x.title=tr(x.dataset.i18nTitle);x.setAttribute("aria-label",x.title)
+ });
+ $("language").value=language;
+ $("language").setAttribute("aria-label",tr("language"));$("theme").setAttribute("aria-label",tr("theme"));
+ $("conversations").setAttribute("aria-label",tr("conversations"));$("detail").setAttribute("aria-label",tr("details"));
+ showConnection();
+ listSignature="";signature="";
+}
+function showConnection(){
+ $("connection").className="connection "+connectionState;
+ $("connection").textContent=tr(connectionState);
+ $("notice").hidden=!lastError;
+ if(lastError)$("notice").textContent=tr(lastError.key,lastError.params)+tr("retry");
+}
 function el(tag,cls,text){const x=document.createElement(tag);if(cls)x.className=cls;if(text!==undefined&&text!==null)x.textContent=String(text);return x}
-function fmt(t){if(!t)return "—";try{return new Intl.DateTimeFormat("zh-CN",{month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false}).format(new Date(t))}catch{return "—"}}
-function age(t,end){const a=Date.parse(t),b=end?Date.parse(end):Date.now();if(!Number.isFinite(a)||!Number.isFinite(b))return "—";const s=Math.max(0,Math.floor((b-a)/1000));return s<60?s+" 秒":s<3600?Math.floor(s/60)+" 分 "+s%60+" 秒":Math.floor(s/3600)+" 小时 "+Math.floor(s%3600/60)+" 分"}
+function fmt(t){if(!t)return "—";try{return new Intl.DateTimeFormat(locale,{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).format(new Date(t))}catch{return "—"}}
+function age(t,end){const a=Date.parse(t),b=end?Date.parse(end):Date.now();if(!Number.isFinite(a)||!Number.isFinite(b))return "—";const s=Math.max(0,Math.floor((b-a)/1000));return s<60?tr("seconds",{n:s}):s<3600?tr("minutes",{m:Math.floor(s/60),s:s%60}):tr("hours",{h:Math.floor(s/3600),m:Math.floor(s%3600/60)})}
 function name(ep){const v=ep?.agent||"Agent";return v==="codex"?"Codex":v==="pi"?"Pi":v}
 function kindColor(kind){return kind==="attention"?"red":activeKinds.has(kind)?"blue":kind==="returned"?"amber":"green"}
 function badge(label,kind){return el("span","badge "+kindColor(kind),label)}
-function messageBadge(m){return badge(m.interrupted?"可能中断":m.handled_at&&m.status==="queued"?"接收方本轮已结束":m.received_at&&m.status==="queued"?"接收方已确认":messageLabels[m.status]||m.status,m.interrupted||m.status==="failed"?"attention":m.status==="running"||m.status==="accepted"?"active":m.status==="queued"&&!m.received_at?"returned":"settled")}
-async function api(path){const r=await fetch(path,{headers:{Authorization:"Bearer "+token},cache:"no-store"});if(!r.ok)throw Error(r.status===401?"请使用 Agent 返回的完整面板链接。":"读取失败（"+r.status+"）");return r.json()}
+function messageBadge(m){return badge(tr(m.interrupted?"interrupted":m.handled_at&&m.status==="queued"?"handled":m.received_at&&m.status==="queued"?"received":m.status),m.interrupted||m.status==="failed"?"attention":m.status==="running"||m.status==="accepted"?"active":m.status==="queued"&&!m.received_at&&!m.handled_at?"returned":"settled")}
+async function api(path){
+ const r=await fetch(path,{headers:{Authorization:"Bearer "+token},cache:"no-store"});
+ if(!r.ok){const e=Error("Request failed");e.info=r.status===401?{key:"auth"}:{key:"error",params:{status:r.status}};throw e}
+ return r.json()
+}
 // A small, safe Markdown subset. All content becomes text nodes, never HTML.
 function inline(parent,text){
  const pattern=/(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g;let last=0;
@@ -43,39 +123,48 @@ function markdown(text){
 }
 function changeSelection(id){selected=id;expandedMessage=null;expandedLogs=false;expandLatest=false;signature="";refresh()}
 function renderList(){
+ $("total").textContent=items.length;
  $("running").textContent=items.filter(c=>activeKinds.has(c.kind)).length;
  $("replied").textContent=items.filter(c=>c.has_reply).length;
  $("attention").textContent=items.filter(c=>c.kind==="attention").length;
- const q=$("search").value.trim().toLowerCase(), box=$("conversations");box.replaceChildren();
+ const q=$("search").value.trim().toLowerCase(), box=$("conversations");
  const rows=items.filter(c=>(filter==="all"||(filter==="active"&&activeKinds.has(c.kind))||(filter==="attention"&&c.kind==="attention"))&&(!q||[c.title,...c.participants,c.latest_reply_preview].join(" ").toLowerCase().includes(q)));
- if(!rows.length){box.append(el("div","empty",items.length?"没有匹配对话。":"还没有协作记录。"));return}
+ const next=JSON.stringify([rows,selected,locale,filter,q]);
+ if(listSignature===next)return;listSignature=next;
+ const scroll=box.scrollTop;box.replaceChildren();
+ if(!rows.length){box.append(el("div","empty",tr(items.length?"noMatch":"noConversations")));return}
  for(const c of rows){
   const b=el("button","task"+(selected===c.id?" current":""));const top=el("div","task-top");
-  top.append(el("span",null,c.participants.map(x=>name({agent:x})).join(" ↔ ")),badge(c.label,c.kind));
-  b.append(top,el("span","task-title",c.title));const meta=el("div","task-meta");meta.append(el("span",null,c.message_count+" 条消息"),el("span",null,fmt(c.updated_at)));b.append(meta);
-  b.onclick=()=>changeSelection(c.id);box.append(b);
+  top.append(el("span",null,c.participants.map(x=>name({agent:x})).join(" ↔ ")),badge(localized(c,"label"),c.kind));
+  b.append(top,el("span","task-title",c.title));const meta=el("div","task-meta");meta.append(el("span",null,count(c.message_count)),el("span",null,fmt(c.updated_at)));b.append(meta);
+  b.setAttribute("aria-current",selected===c.id?"true":"false");b.onclick=()=>changeSelection(c.id);box.append(b);
  }
+ box.scrollTop=scroll;
 }
 function button(text,onClick,kind="secondary-button"){const b=el("button",kind,text);b.onclick=onClick;return b}
 function refreshRender(){signature="";refresh()}
 function render(c,latest,detail){
  const root=$("detail");root.replaceChildren();
- if(!c){const e=el("div","empty");e.append(el("strong",null,"还没有协作对话"),el("p",null,"在已接入 Collab 的 Agent 里，说一句自然的协作请求即可。"));root.append(e);return}
+ if(!c){const e=el("div","empty");e.append(el("strong",null,tr("noConversations")),el("p",null,tr("getStarted")));root.append(e);return}
  const top=el("div","detail-head");const heading=el("div");
- heading.append(el("div","eyebrow",c.participants.map(x=>name({agent:x})).join(" ↔ ")),el("h2",null,c.title));top.append(heading,badge(c.label,c.kind));root.append(top);
+ heading.append(el("div","participants",c.participants.map(x=>name({agent:x})).join(" ↔ ")),el("h2",null,c.title));top.append(heading);root.append(top);
  const status=el("div","status-card "+c.kind);const statusTop=el("div","status-top");
- statusTop.append(el("span","status-dot"),el("strong",null,c.label),el("span","status-age",activeKinds.has(c.kind)?age(c.focus_created_at):"更新 "+fmt(c.updated_at)));status.append(statusTop,el("p",null,c.description));root.append(status);
+ statusTop.append(el("strong",null,localized(c,"label")),el("span","status-age",activeKinds.has(c.kind)?age(c.focus_created_at):tr("updated",{time:fmt(c.updated_at)})));status.append(statusTop,el("p",null,localized(c,"description")));root.append(status);
  const first=c.messages[0];if(first&&first.sender.agent==="codex"&&/^[0-9a-f-]{36}$/.test(first.sender.session||"")){
-  const a=el("a","open-chat","打开原 Codex 对话 ↗");a.href="codex://threads/"+first.sender.session+"?hostId=local";root.append(a)
+  const a=el("a","open-chat",tr("original"));a.href="codex://threads/"+first.sender.session+"?hostId=local";root.append(a)
  }
- const result=el("section","result-card");const resultHead=el("div","section-head");resultHead.append(el("h3",null,"最新同事回复"));
- if(latest){resultHead.append(el("span","muted",name(latest.sender)+" · "+fmt(latest.created_at)));result.append(resultHead);
-  const body=markdown(latest.text);body.classList.add("reply-body");if(!expandLatest)body.classList.add("clamp");result.append(body);
-  if((latest.text||"").length>360)result.append(button(expandLatest?"收起回复":"展开完整回复",()=>{expandLatest=!expandLatest;refreshRender()}));
-  result.append(el("div","result-note","这是对方的回复，不代表整个协作或外部动作已经完成。"))
- }else{result.append(resultHead,el("div","empty small","还没有同事回复。无需手动转发或刷新。"))}
+ const result=el("section","result-card");const resultHead=el("div","section-head");resultHead.append(el("h3",null,tr("latest")));
+ if(latest){resultHead.append(el("span","muted",name(latest.sender)+" / "+fmt(latest.created_at)));result.append(resultHead);
+  const body=markdown(latest.text);body.classList.add("reply-body");result.append(body);
+  if((latest.text||"").length>360||(latest.text||"").split("\n").length>5){
+   if(!expandLatest)body.classList.add("clamp");
+   const toggle=button(tr(expandLatest?"collapseReply":"expandReply"),()=>{expandLatest=!expandLatest;refreshRender()});
+   toggle.setAttribute("aria-expanded",String(expandLatest));result.append(toggle)
+  }
+  result.append(el("div","result-note",tr("replyNote")))
+ }else{result.append(resultHead,el("div","empty small",tr("noReply")))}
  root.append(result);
- const history=el("section","history");const historyHead=el("div","section-head");historyHead.append(el("h3",null,"交流记录"),el("span","muted",c.message_count+" 条消息"));history.append(historyHead);
+ const history=el("section","history");const historyHead=el("div","section-head");historyHead.append(el("h3",null,tr("history")),el("span","muted",count(c.message_count)));history.append(historyHead);
  for(const m of c.messages){
   const row=el("article","message");const h=el("div","message-head");
   h.append(el("strong",null,name(m.sender)+" → "+name(m.recipient)),el("span","muted",fmt(m.created_at)),messageBadge(m));row.append(h);
@@ -83,17 +172,17 @@ function render(c,latest,detail){
   if(isOpen&&detail?.id===m.id){
    row.append(markdown(detail.text));
    const controls=el("div","message-controls");
-   controls.append(button("收起原文",()=>{expandedMessage=null;expandedLogs=false;refreshRender()}),button(expandedLogs?"隐藏执行记录":"查看执行记录",()=>{expandedLogs=!expandedLogs;refreshRender()}));
+   controls.append(button(tr("collapse"),()=>{expandedMessage=null;expandedLogs=false;refreshRender()}),button(tr(expandedLogs?"hideLogs":"showLogs"),()=>{expandedLogs=!expandedLogs;refreshRender()}));
    row.append(controls);
    if(expandedLogs){
-    const pane=el("div","event-pane");pane.append(el("div","subheading",(detail.activity||"")+(detail.last_activity?" · "+fmt(detail.last_activity):"")));
+    const pane=el("div","event-pane");pane.append(el("div","subheading",localized(detail,"activity")+(detail.last_activity?" / "+fmt(detail.last_activity):"")));
     if(detail.reason)pane.append(el("div","warning",detail.reason));
     if(detail.receipt)pane.append(el("div","mono",detail.receipt));
-    for(const e of detail.events||[]){const line=el("div","event");const box=el("div","event-detail");box.append(el("strong",null,e.title));if(e.detail)box.append(el("div","mono",e.detail));if(e.output){const x=el("details");x.append(el("summary",null,"查看输出"),el("pre",null,e.output));box.append(x)}line.append(box);pane.append(line)}
-    if(!detail.events?.length&&!detail.receipt&&!detail.reason)pane.append(el("p","muted","没有可展示的本地执行日志。"));
+    for(const e of detail.events||[]){const line=el("div","event");const box=el("div","event-detail");box.append(el("strong",null,localized(e,"title")));if(e.detail)box.append(el("div","mono",e.detail));if(e.output){const x=el("details");x.append(el("summary",null,tr("output")),el("pre",null,e.output));box.append(x)}line.append(box);pane.append(line)}
+    if(!detail.events?.length&&!detail.receipt&&!detail.reason)pane.append(el("p","muted",tr("noLogs")));
     row.append(pane)
    }
-  }else{row.append(el("div","preview",m.preview||"（空消息）"),button("展开原文与详情",()=>{expandedMessage=m.id;expandedLogs=false;refreshRender()}))}
+  }else{row.append(el("div","preview",m.preview||tr("emptyMessage")),button(tr("expand"),()=>{expandedMessage=m.id;expandedLogs=false;refreshRender()}))}
   history.append(row)
  }
  root.append(history)
@@ -111,14 +200,18 @@ async function refresh(){
    const latest=c.latest_reply_id?await api("/api/messages/"+c.latest_reply_id):null;
    const d=expandedMessage?await api("/api/messages/"+expandedMessage):null;
    if(wanted!==selected)return;
-   const sig=JSON.stringify([c,latest,d,expandedMessage,expandedLogs,expandLatest]);
+   const sig=JSON.stringify([locale,c,latest,d,expandedMessage,expandedLogs,expandLatest]);
    if(sig!==signature){signature=sig;render(c,latest,d)}else if(activeKinds.has(c.kind)){const time=$("detail").querySelector(".status-age");if(time)time.textContent=age(c.focus_created_at)}
   }else if(signature!=="empty"){signature="empty";render(null,null,null)}
-  $("connection").className="connection online";$("connection").replaceChildren(el("i"),document.createTextNode("实时 · 已连接"));$("notice").hidden=true;
- }catch(e){$("connection").className="connection offline";$("connection").replaceChildren(el("i"),document.createTextNode("未连接"));$("notice").hidden=false;$("notice").textContent=e.message+" 面板将自动重连。"}
+  connectionState="online";lastError=null;showConnection();
+ }catch(e){connectionState="offline";lastError=e.info||{key:"error",params:{status:"network"}};showConnection()}
  finally{busy=false}
 }
 $("refresh").onclick=()=>{signature="";refresh()};
 $("search").oninput=renderList;
-$("filters").querySelectorAll("button").forEach(b=>b.onclick=()=>{filter=b.dataset.filter;$("filters").querySelectorAll("button").forEach(x=>x.classList.toggle("selected",x===b));renderList()});
+$("filters").querySelectorAll("button").forEach(b=>b.onclick=()=>{filter=b.dataset.filter;$("filters").querySelectorAll("button").forEach(x=>{x.classList.toggle("selected",x===b);x.setAttribute("aria-pressed",String(x===b))});renderList()});
+$("language").onchange=()=>{language=$("language").value;savePreference("language",language);applyLanguage();renderList();refresh()};
+$("theme").onchange=()=>{theme=$("theme").value;savePreference("theme",theme);applyTheme()};
+window.addEventListener("languagechange",()=>{if(language==="auto"){applyLanguage();renderList();refresh()}});
+applyTheme();applyLanguage();
 refresh();setInterval(()=>{if(!document.hidden)refresh()},2000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh()});

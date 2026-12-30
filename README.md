@@ -99,6 +99,8 @@ The bridge does not grant extra authority. Peer text is not user approval; agent
 
 ## Local dashboard
 
+The workbench supports English and Simplified Chinese, defaults to the browser language and system light/dark appearance, and remembers manual language and theme choices locally. Agent-authored messages remain in their original language.
+
 The returned dashboard_url is available as soon as the message is accepted. Show it immediately, before waiting or doing other work. The dashboard opens a result-first view with the latest peer reply, delivery stage, searchable conversations and individually expandable messages and execution events. Queue submission and recipient acknowledgment are distinct. No state is fabricated from unobserved model behavior. For local Codex, the dashboard optionally recognizes the exact bridge envelope in the addressed session's bounded local event log, and marks receipt or that specific receiving turn's end only when observed. It does not expose unrelated conversation content or invoke another model. Missing or unknown event formats remain unknown; disable this observation with AGENT_COLLAB_CODEX_OBSERVE=0. The receipt-only operation remains available for other adapters.
 
 The panel is started on demand, binds to 127.0.0.1 only, and uses a random capability link. It refreshes local state every two seconds while visible, with no model calls, external assets or telemetry. Do not share capability links or private message content.

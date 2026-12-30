@@ -205,11 +205,13 @@ def event_view(events):
     calls, rows = {}, []
     ended, errors = 0, 0
     latest = "等待 Agent 输出"
+    latest_en = "Waiting for agent output"
     for e in events:
         kind = e.get("type")
         if kind == "agent_start":
             latest = "Agent 已开始执行"
-            rows.append({"kind": "info", "title": latest})
+            latest_en = "Agent started"
+            rows.append({"kind": "info", "title": latest, "title_en": latest_en})
         elif kind == "tool_execution_start":
             ident, name = e.get("toolCallId"), e.get("toolName", "tool")
             arg = e.get("args") or {}
@@ -219,7 +221,8 @@ def event_view(events):
             desc = safe_text(arg.get("command") or arg.get("path") or arg.get("filePath"), 360)
             calls[ident] = (name, desc)
             latest = f"正在执行 {name}"
-            rows.append({"kind": "start", "title": latest, "detail": desc})
+            latest_en = f"Running {name}"
+            rows.append({"kind": "start", "title": latest, "title_en": latest_en, "detail": desc})
         elif kind == "tool_execution_end":
             ident = e.get("toolCallId")
             name, desc = calls.pop(ident, (e.get("toolName", "tool"), ""))
@@ -227,18 +230,20 @@ def event_view(events):
             ended += 1
             errors += int(is_error)
             latest = f"{name} " + ("返回异常" if is_error else "执行结束")
+            latest_en = f"{name} " + ("failed" if is_error else "finished")
             # Display bounded tool output only, never raw agent messages.
             result = e.get("result") or {}
             if not isinstance(result, dict):
                 result = {}
             output = "\n".join(safe_text(block.get("text"), 900) for block in result.get("content", [])
                                if isinstance(block, dict) and block.get("type") == "text")
-            rows.append({"kind": "error" if is_error else "end", "title": latest,
+            rows.append({"kind": "error" if is_error else "end", "title": latest, "title_en": latest_en,
                          "detail": desc, "output": safe_text(output),
                          "duration_ms": e.get("durationMs")})
         elif kind == "progress":
             latest = safe_text(e.get("message"), 360) or "Agent 更新进度"
-            rows.append({"kind": "info", "title": latest})
+            latest_en = safe_text(e.get("message"), 360) or "Agent reported progress"
+            rows.append({"kind": "info", "title": latest, "title_en": latest_en})
         elif kind in ("item.started", "item.completed"):
             item = e.get("item") or {}
             if item.get("type") in ("command_execution", "file_change", "mcp_tool_call", "web_search"):
@@ -246,21 +251,26 @@ def event_view(events):
                 description = safe_text(item.get("command"), 360)
                 if kind == "item.started":
                     latest = f"正在执行 {name}"
-                    rows.append({"kind": "start", "title": latest, "detail": description})
+                    latest_en = f"Running {name}"
+                    rows.append({"kind": "start", "title": latest, "title_en": latest_en, "detail": description})
                 else:
                     error = item.get("status") == "failed" or (isinstance(item.get("exit_code"), int) and item["exit_code"] != 0)
                     ended += 1
                     errors += int(error)
                     latest = name + (" 返回异常" if error else " 执行结束")
-                    rows.append({"kind": "error" if error else "end", "title": latest,
+                    latest_en = name + (" failed" if error else " finished")
+                    rows.append({"kind": "error" if error else "end", "title": latest, "title_en": latest_en,
                                  "detail": description, "output": safe_text(item.get("aggregated_output"))})
         elif kind in ("turn.completed", "result"):
             latest = "Agent 本轮执行结束"
+            latest_en = "Agent turn ended"
         elif kind == "message_update" and not calls:
             latest = "Agent 正在分析或生成结果"
+            latest_en = "Agent is processing"
         elif kind in ("agent_end", "agent_settled"):
             latest = "Agent 本轮执行结束"
-    return {"activity": latest, "recent_tool_ends": ended, "recent_tool_errors": errors,
+            latest_en = "Agent turn ended"
+    return {"activity": latest, "activity_en": latest_en, "recent_tool_ends": ended, "recent_tool_errors": errors,
             "events": rows[-20:]}
 
 
@@ -282,10 +292,15 @@ def detail(ident):
         result["activity"] = ("已观测到接收方本轮结束" if result.get("handled_at")
                               else "接收方已确认收到" if result.get("received_at")
                               else "已提交接收方原生队列，尚未确认收到")
+        result["activity_en"] = ("Receiving turn observed to end" if result.get("handled_at")
+                                 else "Recipient confirmed receipt" if result.get("received_at")
+                                 else "Queued; receipt not confirmed")
     elif state.get("status") == "delivered":
         result["activity"] = "已投递到接收方"
+        result["activity_en"] = "Delivered to recipient"
     elif state.get("status") in ("completed", "responded"):
         result["activity"] = "接收方本轮执行结束"
+        result["activity_en"] = "Receiving turn ended"
     history, _, _ = tail_events(folder / "events.jsonl")
     result["timeline"] = [{"status": e.get("status"), "at": e.get("at")} for e in history[-20:]]
     return result
@@ -315,34 +330,50 @@ def summarize_conversation(items):
     waiting = [m for m in items if m.get("expect_reply") and m["status"] in ("queued", "delivered") and m["id"] not in replied_to]
     label = "消息已处理"
     description = "桥接记录已保留。"
+    label_en, description_en = "Processed", "Message history is saved."
     kind = "settled"
     focus = last
     if failures:
         kind, focus = "attention", failures[-1]
         label = "需要关注"
         description = "有消息投递或执行异常。请查看详情；不会自动重发。"
+        label_en, description_en = "Needs attention", "Delivery or execution failed. See details; messages are not retried automatically."
     elif active:
         kind, focus = "active", active[-1]
         label = f"{agent_name(focus['recipient'])} 正在处理" if focus["status"] == "running" else f"正在交付给 {agent_name(focus['recipient'])}"
         description = "桥接运行中，无需等待发起 Agent。"
+        peer = agent_name(focus["recipient"])
+        label_en = f"{peer} working" if focus["status"] == "running" else f"Delivering to {peer}"
+        description_en = "The bridge is running independently of the sender."
     elif waiting:
         kind, focus = "waiting", waiting[-1]
         label = f"等待 {agent_name(focus['recipient'])} 回复"
         description = ("接收方本轮已结束，尚无桥接回复。" if focus.get("handled_at")
                        else "接收方已确认收到。" if focus.get("received_at") else "已入队或投递，尚无接收回执。")
+        label_en = f"Waiting for {agent_name(focus['recipient'])}"
+        description_en = ("Receiving turn ended; no bridge reply yet." if focus.get("handled_at")
+                          else "Recipient confirmed receipt." if focus.get("received_at") else "Queued or delivered; receipt not confirmed.")
     elif last["status"] == "queued":
         if last.get("handled_at"):
             kind, label = "settled", f"{agent_name(last['recipient'])} 本轮已结束"
             description = "已观测原对话接收并结束本轮；最终结果请在原对话查看。"
+            label_en = f"{agent_name(last['recipient'])} turn ended"
+            description_en = "Receipt and turn completion observed. See the original conversation for the final result."
         else:
             kind = "received" if last.get("received_at") else "returned"
             label = f"{agent_name(last['recipient'])} 已收到" if last.get("received_at") else f"已回传给 {agent_name(last['recipient'])}"
             description = ("接收方已确认收到消息；后续执行结果以其原会话为准。" if last.get("received_at")
                            else "原生队列已接受消息，尚未确认接收方开始下一轮。")
+            peer = agent_name(last["recipient"])
+            label_en = f"{peer} received" if last.get("received_at") else f"Returned to {peer}"
+            description_en = ("Recipient confirmed receipt; see the original conversation for subsequent results." if last.get("received_at")
+                              else "Native queue accepted the message; the next turn is not confirmed.")
     elif latest_reply:
         kind, label, description = "settled", "已有回复", "回复已保留在对话中。"
+        label_en, description_en = "Reply received", "Reply is saved in this conversation."
     elif last["status"] in ("completed", "responded"):
         label, description = "接收方本轮已结束", "不代表外部业务动作已经成功。"
+        label_en, description_en = "Receiving turn ended", "This does not confirm an external action succeeded."
     title = next((m["title"] for m in items if m.get("title")), None) or re.split(r"[\n。！？]", first.get("text") or "", maxsplit=1)[0][:60] or "Agent conversation"
     participants = list(dict.fromkeys([m["sender"]["agent"] for m in items] + [m["recipient"]["agent"] for m in items]))
     return {"id": first["conversation_id"], "title": title, "participants": participants,
@@ -351,6 +382,7 @@ def summarize_conversation(items):
             "latest_reply_id": latest_reply["id"] if latest_reply else None,
             "latest_reply_preview": safe_text(latest_reply.get("text"), 320) if latest_reply else "",
             "message_count": len(items), "kind": kind, "label": label, "description": description,
+            "label_en": label_en, "description_en": description_en,
             "focus_message_id": focus["id"], "focus_created_at": focus.get("created_at"),
             "active_count": len(active), "has_reply": bool(latest_reply)}
 

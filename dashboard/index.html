@@ -1,16 +1,44 @@
 <!doctype html>
-<html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Agent Collab · 协作工作台</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Agent Collab</title>
+  <meta name="description" content="Local message history and delivery status for collaborating agents.">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
 <body>
-<header class="top"><div class="brand"><div class="logo">AC</div><div><strong>Agent Collab</strong><span>Agent 之间的通信桥梁</span></div></div><div class="connection" id="connection"><i></i>连接中</div></header>
-<main>
-<section class="intro"><div><div class="eyebrow">AGENT TO AGENT</div><h1>等结果，不等过程。</h1><p>在原来的 Agent 对话里发起协作，随时回来查看回复。</p></div><div class="metrics"><div><span>进行中 / 待回复</span><b id="running">–</b></div><div><span>已有回复</span><b id="replied">–</b></div><div><span>需关注</span><b id="attention">–</b></div></div></section>
-<div id="notice" class="notice" hidden></div>
-<div class="layout">
-<aside class="panel sidebar"><div class="sidebar-head"><h2>协作对话</h2><button id="refresh" class="icon-button" title="刷新" aria-label="刷新">↻</button></div><div class="search-wrap"><input id="search" type="search" placeholder="搜索对话或 Agent" aria-label="搜索对话"></div>
-<div class="filters" id="filters"><button data-filter="all" class="selected">全部</button><button data-filter="active">进行中</button><button data-filter="attention">需关注</button></div><div id="conversations" class="tasks"></div></aside>
-<section class="panel detail" id="detail"><div class="empty"><b>准备好与另一个 Agent 合作了吗？</b><p>在已连接的 Agent 中说：“使用 Agent Collab，帮我向另一个 Agent 征求意见。”</p></div></section>
-</div>
-<footer><span>只读 · 仅本机访问</span><span>状态来自实际消息记录 · 不消耗模型 Token</span></footer></main>
-</body></html>
+  <header class="top">
+    <div class="brand"><strong>Agent Collab</strong></div>
+    <div class="toolbar">
+      <span class="connection" id="connection" role="status">Connecting</span>
+      <label class="setting"><span data-i18n="language">Language</span><select id="language" aria-label="Language">
+        <option value="auto" data-i18n="auto">System</option><option value="en">English</option><option value="zh-CN">简体中文</option>
+      </select></label>
+      <label class="setting"><span data-i18n="theme">Theme</span><select id="theme" aria-label="Theme">
+        <option value="auto" data-i18n="auto">System</option><option value="light" data-i18n="light">Light</option><option value="dark" data-i18n="dark">Dark</option>
+      </select></label>
+    </div>
+  </header>
+  <main>
+    <div id="notice" class="notice" role="alert" hidden></div>
+    <div class="layout">
+      <aside class="sidebar" aria-labelledby="list-title">
+        <div class="sidebar-head"><h1 id="list-title" data-i18n="conversations">Conversations</h1><button id="refresh" class="icon-button" type="button" data-i18n-title="refresh" title="Refresh" aria-label="Refresh"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6M20 4v7h-7"/></svg></button></div>
+        <div class="search-wrap"><input id="search" type="search" data-i18n-placeholder="search" placeholder="Search conversations" aria-label="Search conversations"></div>
+        <div class="filters" id="filters">
+          <button data-filter="all" class="selected" aria-pressed="true"><span data-i18n="all">All</span> <span id="total" class="count">0</span></button>
+          <button data-filter="active" aria-pressed="false"><span data-i18n="active">Active</span> <span id="running" class="count">0</span></button>
+          <button data-filter="attention" aria-pressed="false"><span data-i18n="attention">Attention</span> <span id="attention" class="count">0</span></button>
+        </div>
+        <div id="conversations" class="tasks" aria-label="Conversations"><p class="empty small" data-i18n="loading">Loading conversations…</p></div>
+        <div class="sidebar-foot"><span data-i18n="replied">With replies</span> <span id="replied">0</span></div>
+      </aside>
+      <section class="detail" id="detail" aria-label="Conversation details"><div class="empty"><p data-i18n="loading">Loading conversations…</p></div></section>
+    </div>
+    <footer><span data-i18n="local">Local, read-only</span><span data-i18n="evidence">Status from message records. No model calls.</span></footer>
+    <noscript><p>JavaScript is required to display local messages. / 需要启用 JavaScript 才能显示本地消息。</p></noscript>
+  </main>
+</body>
+</html>
